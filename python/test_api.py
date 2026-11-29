@@ -436,6 +436,24 @@ def test_quantum_kernels():
     check("kernel ridge regularization", model.regularization == 1e-6)
 
 
+def test_quantum_reservoir():
+    series = [[0.1 * step, -0.05 * step, 0.02 * step] for step in range(8)]
+    reservoir = qf.QuantumReservoir(qubits=3, seed=7, washout=2, layers=2)
+    features = reservoir.run(series)
+    check("reservoir washout", len(features) == 6, len(features))
+    check("reservoir feature width", all(len(row) == 3 for row in features))
+    check("reservoir feature count", reservoir.feature_count == 3)
+    check(
+        "reservoir deterministic",
+        features == qf.quantum_reservoir_features(series, 3, 7, 2, 2, False),
+    )
+    targets = [1.5 * row[0] - 2.0 * row[1] + 0.25 * row[2] for row in features]
+    readout = qf.RidgeReadout.fit(features, targets, 1e-6)
+    predicted = readout.predict(features)
+    check("ridge readout shape", len(predicted) == 6)
+    check("ridge readout finite", all(abs(value) < 1e6 for value in predicted))
+
+
 def main():
     test_rational()
     test_exact_complex()
@@ -450,6 +468,7 @@ def main():
     test_thermodynamics()
     test_chemistry_and_qpe()
     test_quantum_kernels()
+    test_quantum_reservoir()
     if failures:
         print(f"\n{len(failures)} FAILED: {failures}")
         return 1

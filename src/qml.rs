@@ -287,7 +287,7 @@ pub fn kernel_target_alignment(kernel: &[Vec<f64>], labels: &[i8]) -> Result<f64
     Ok(numerator / ((n as f64) * denominator.sqrt()))
 }
 
-fn solve(matrix: &[Vec<f64>], rhs: &[f64]) -> Result<Vec<f64>, QmlError> {
+pub(crate) fn solve(matrix: &[Vec<f64>], rhs: &[f64]) -> Result<Vec<f64>, QmlError> {
     let n = rhs.len();
     if matrix.len() != n || matrix.iter().any(|row| row.len() != n) {
         return Err(QmlError::ShapeMismatch(

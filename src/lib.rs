@@ -391,6 +391,23 @@
 //! assert_eq!(model.predict_classes(&matrix).unwrap(), vec![-1, 1]);
 //! ```
 //!
+//! # Quantum reservoir computing
+//!
+//! [`qrc`] implements a fixed, seeded quantum reservoir with a classical ridge
+//! readout. It is a time-series feature extractor, not a claim of quantum
+//! advantage: the quantum parameters are fixed and only the readout is fitted.
+//!
+//! ```
+//! use quantumforge::qrc::{QuantumReservoir, ReservoirConfig, RidgeReadout};
+//!
+//! let config = ReservoirConfig { qubits: 2, seed: 7, washout: 1, layers: 2, ..Default::default() };
+//! let series = vec![vec![0.1, 0.2], vec![0.3, -0.1], vec![0.5, 0.4]];
+//! let features = QuantumReservoir::new(config).unwrap().run(&series).unwrap();
+//! let targets = features.iter().map(|row| row[0]).collect::<Vec<_>>();
+//! let readout = RidgeReadout::fit(&features, &targets, 1e-6).unwrap();
+//! assert_eq!(readout.predict(&features).unwrap().len(), 2);
+//! ```
+//!
 //! # Scope and limitations
 //!
 //! - State-vector memory is exponential in qubit count; density matrices
@@ -439,6 +456,8 @@ pub mod qasm_export;
 pub mod qec;
 /// Quantum kernel methods for machine-learning research.
 pub mod qml;
+/// Fixed quantum reservoirs with a classical ridge readout.
+pub mod qrc;
 pub mod qtm;
 pub mod quantum;
 pub mod readout;

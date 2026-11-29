@@ -1065,6 +1065,107 @@ pub mod python_bindings {
             .map_err(|error| PyErr::new::<pyo3::exceptions::PyValueError, _>(error.to_string()))
     }
 
+    /// Python wrapper for a seeded fixed quantum reservoir.
+    #[pyclass]
+    struct PyQuantumReservoir {
+        inner: crate::qrc::QuantumReservoir,
+    }
+
+    #[pymethods]
+    impl PyQuantumReservoir {
+        #[new]
+        #[pyo3(signature = (qubits=4, seed=1, washout=2, layers=2, quadratic_features=false))]
+        fn new(
+            qubits: usize,
+            seed: u64,
+            washout: usize,
+            layers: usize,
+            quadratic_features: bool,
+        ) -> PyResult<Self> {
+            let config = crate::qrc::ReservoirConfig {
+                qubits,
+                seed,
+                washout,
+                layers,
+                quadratic_features,
+            };
+            crate::qrc::QuantumReservoir::new(config)
+                .map(|inner| Self { inner })
+                .map_err(|error| PyErr::new::<pyo3::exceptions::PyValueError, _>(error.to_string()))
+        }
+
+        fn step(&mut self, input: Vec<f64>) -> PyResult<Vec<f64>> {
+            self.inner
+                .step(&input)
+                .map_err(|error| PyErr::new::<pyo3::exceptions::PyValueError, _>(error.to_string()))
+        }
+
+        fn run(&mut self, inputs: Vec<Vec<f64>>) -> PyResult<Vec<Vec<f64>>> {
+            self.inner
+                .run(&inputs)
+                .map_err(|error| PyErr::new::<pyo3::exceptions::PyValueError, _>(error.to_string()))
+        }
+
+        #[getter]
+        fn feature_count(&self) -> usize {
+            self.inner.feature_count()
+        }
+    }
+
+    /// Python wrapper for a fitted ridge readout.
+    #[pyclass]
+    struct PyRidgeReadout {
+        inner: crate::qrc::RidgeReadout,
+    }
+
+    #[pymethods]
+    impl PyRidgeReadout {
+        #[staticmethod]
+        fn fit(features: Vec<Vec<f64>>, targets: Vec<f64>, alpha: f64) -> PyResult<Self> {
+            crate::qrc::RidgeReadout::fit(&features, &targets, alpha)
+                .map(|inner| Self { inner })
+                .map_err(|error| PyErr::new::<pyo3::exceptions::PyValueError, _>(error.to_string()))
+        }
+
+        fn predict(&self, features: Vec<Vec<f64>>) -> PyResult<Vec<f64>> {
+            self.inner
+                .predict(&features)
+                .map_err(|error| PyErr::new::<pyo3::exceptions::PyValueError, _>(error.to_string()))
+        }
+
+        #[getter]
+        fn weights(&self) -> Vec<f64> {
+            self.inner.weights().to_vec()
+        }
+
+        #[getter]
+        fn alpha(&self) -> f64 {
+            self.inner.alpha
+        }
+    }
+
+    #[pyfunction]
+    #[allow(clippy::too_many_arguments)]
+    fn quantum_reservoir_features_py(
+        inputs: Vec<Vec<f64>>,
+        qubits: usize,
+        seed: u64,
+        washout: usize,
+        layers: usize,
+        quadratic_features: bool,
+    ) -> PyResult<Vec<Vec<f64>>> {
+        let config = crate::qrc::ReservoirConfig {
+            qubits,
+            seed,
+            washout,
+            layers,
+            quadratic_features,
+        };
+        crate::qrc::QuantumReservoir::new(config)
+            .and_then(|mut reservoir| reservoir.run(&inputs))
+            .map_err(|error| PyErr::new::<pyo3::exceptions::PyValueError, _>(error.to_string()))
+    }
+
     /// STO-3G electron integrals for H and He, returned as nested matrices.
     #[pyclass]
     #[derive(Clone)]
@@ -2815,6 +2916,9 @@ pub mod python_bindings {
         m.add_function(wrap_pyfunction!(kernel_target_alignment_py, m)?)?;
         m.add_function(wrap_pyfunction!(kernel_ridge_fit_py, m)?)?;
         m.add_class::<PyKernelRidgeModel>()?;
+        m.add_class::<PyQuantumReservoir>()?;
+        m.add_class::<PyRidgeReadout>()?;
+        m.add_function(wrap_pyfunction!(quantum_reservoir_features_py, m)?)?;
         m.add_function(wrap_pyfunction!(qpe_circuit_py, m)?)?;
         m.add_function(wrap_pyfunction!(sto3g_integrals_py, m)?)?;
         m.add_function(wrap_pyfunction!(molecular_hamiltonian_py, m)?)?;

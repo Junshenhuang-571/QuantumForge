@@ -10,6 +10,13 @@
   sampling; `tests/qml.rs` checks the sampled kernel against the exact one.
 
 ### Added
+- **Quantum reservoir computing layer (`src/qrc.rs`, 5 tests).** `QuantumReservoir`
+  applies fixed seeded dynamics — Hadamards, input `Rx`, local `Rz` and nearest-neighbour
+  CZ layers — to a retained state, discards a configured washout and returns local
+  `⟨Z⟩` plus optional pair `⟨Z_i Z_j⟩` features. `RidgeReadout` fits a classical
+  linear head. The GitHub/primary-source comparison is in
+  `docs/research/qrc-design.md`. Python gains `QuantumReservoir`, `RidgeReadout`
+  and `quantum_reservoir_features` (82 exported names).
 - **Quantum kernel QML layer (`src/qml.rs`, 6 tests).** `FeatureMap::Angle` and
   `FeatureMap::Zz` encode data rows into circuits; `QuantumKernel` computes
   `|⟨φ(x)|φ(y)⟩|²` either exactly from amplitudes or from seeded shots of the

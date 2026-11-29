@@ -360,6 +360,9 @@ Constructors: `repetition_code_bitflip(n)`, `repetition_code_phaseflip(n)`,
 | `quantum_kernel_matrix_py(rows, feature_map, shots, seed)` | `list[list[float]]` |
 | `kernel_target_alignment_py(matrix, labels)` | `float` in `[-1, 1]` |
 | `kernel_ridge_fit_py(matrix, labels, regularization)` | `KernelRidgeModel` |
+| `quantum_reservoir_features_py(inputs, qubits, seed, washout, layers, quadratic_features)` | `list[list[float]]` |
+| `QuantumReservoir(qubits, seed, washout, layers, quadratic_features)` | seeded reservoir |
+| `RidgeReadout.fit(features, targets, alpha)` | `RidgeReadout` |
 | `qpe_circuit_py(unitary, precision_qubits)` | `Circuit` for phase estimation |
 | `sto3g_integrals_py(elements, positions)` | `ElectronIntegrals` (STO-3G on H/He) |
 | `molecular_hamiltonian_py(integrals, mapping)` | `PauliSum`; mapping is `jordan-wigner` |
@@ -624,3 +627,26 @@ print(model.predict_classes(K), alignment, model.regularization)
 `KernelRidgeModel` exposes `predict(kernel)`, `predict_classes(kernel)` and
 `regularization`. The design comparison is in
 `docs/research/qml-kernel-design.md`.
+
+
+## Quantum reservoir computing
+
+`QuantumReservoir` has fixed dynamics: Hadamards, input `Rx` rotations, seeded
+local `Rz` rotations and nearest-neighbour CZ layers. Its state persists across
+`step` calls; `run` discards the configured washout and returns local `⟨Z⟩`
+features plus optional all-pair `⟨Z_i Z_j⟩` correlations. Only `RidgeReadout`
+is trained.
+
+```python
+import quantumforge as qf
+
+series = [[0.1 * t, -0.05 * t] for t in range(8)]
+reservoir = qf.QuantumReservoir(qubits=2, seed=7, washout=2, layers=2)
+features = reservoir.run(series)
+targets = [2.0 * row[0] - row[1] for row in features]
+readout = qf.RidgeReadout.fit(features, targets, 1e-6)
+print(readout.predict(features))
+```
+
+`quantum_reservoir_features` is a one-shot convenience wrapper. The design
+comparison is in `docs/research/qrc-design.md`.

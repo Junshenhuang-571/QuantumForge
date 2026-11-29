@@ -22,6 +22,7 @@ Start here. Everything is either rendered from the source (rustdoc, on
 | build a small H/He electronic-structure Hamiltonian | [Quantum chemistry](wiki/Quantum-Chemistry.md) and the [build spec](quantum-chemistry-spec.md) |
 | understand the QFT/QPE conventions and verification | [QFT and phase estimation](wiki/QFT-and-QPE.md) |
 | run a reproducible quantum-kernel experiment | [Quantum kernel learning](wiki/Quantum-Kernels.md) and the [design comparison](research/qml-kernel-design.md) |
+| turn a time series into fixed quantum features | [Quantum reservoir computing](wiki/Quantum-Reservoir.md) and the [design comparison](research/qrc-design.md) |
 | read the primary-source research behind PDE and chemistry feasibility | [Research notes](research/) |
 | cut a release | [Release checklist](releasing.md) |
 
@@ -39,6 +40,7 @@ Start here. Everything is either rendered from the source (rustdoc, on
 - [Quantum chemistry](wiki/Quantum-Chemistry.md) — STO-3G integrals on H/He, Jordan–Wigner mapping, ADAPT-VQE, and the explicit limits of the slice
 - [QFT and phase estimation](wiki/QFT-and-QPE.md) — qubit ordering, the verified DFT convention, controlled-gate decompositions, and QPE peak tables
 - [Quantum kernel learning](wiki/Quantum-Kernels.md) — angle/ZZ feature maps, exact and seeded sampled fidelity, kernel-target alignment, ridge head
+- [Quantum reservoir computing](wiki/Quantum-Reservoir.md) — fixed seeded dynamics, washout, local/pair features and ridge readout
 - [Research notes](research/) — cited primary-source surveys on quantum linear algebra, variational PDE solvers, nonlinear/hardware feasibility, automatic simulator selection, and optimizer benchmark design
 - [Contributing](wiki/Contributing.md) · [CONTRIBUTING.md](../../CONTRIBUTING.md)
 
