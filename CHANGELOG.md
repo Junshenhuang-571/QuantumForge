@@ -3,6 +3,24 @@
 ## [Unreleased]
 
 ### Added
+- **`simulate_auto` design contract and its research basis.** `docs/simulate-auto-spec.md`
+  defines the query/metadata interface, cheap classification signals, decision
+  order, fail-closed rules and build order. It was written after the cited
+  primary-source comparison in `docs/research/automatic-simulator-selection.md`,
+  which found that no mainstream SDK routes across all requested dimensions.
+- **`docs/research/optimizer-benchmark-design.md`** records how mature suites
+  hold topology, basis and seed constant and how they report failures; it
+  informed the public-corpus benchmark artifact.
+- **Published cross-tool benchmark artifact.**
+  `docs/artifacts/optimizer-benchmark.json` compares both compilers on the
+  checked-in MQT Bench QASM corpus under the same topology, basis gates and
+  seed, with source/output QASM, SHA-256 digests, resource counts, repeated
+  compile times and a `failures` array. `tools/validate_optimizer_qiskit.py`
+  gained `--corpus public`; the CI default remains the synthetic corpus.
+- **Assurance tests for the CLI and the exact-MWPM module (28 new tests).**
+  `tests/cli_main.rs` now covers optimizer error paths, conflicting inputs,
+  target validation and thermal rejections; `tests/qec_mwpm.rs` covers the
+  public matching API and the greedy decoder branch above 12 defects.
 - **Python bindings for QPE and the chemistry slice (74 names, up from 68).**
   `qpe_circuit_py`, `sto3g_integrals_py`, `molecular_hamiltonian_py` and
   `run_adapt_vqe_py` expose the Rust modules verified in `tests/qft_qpe.rs`
@@ -60,6 +78,16 @@
   rows start at exactly column 30 with no line over 100 columns.
 
 ### Fixed
+- **`qec::blossom_match` returned an empty matching even for two nodes.** Its
+  hand-written primal-dual loop had integer dual variables that never made a
+  unit-weight edge tight. It now delegates to the validated `integer-blossom`
+  crate, selected after comparing established open-source implementations.
+- **QASM `u2`/`u3` used the wrong gate order.** The parser applied `Rz(phi)`
+  before `Ry(theta)`, which is the matrix product in reverse; general `u3`
+  gates were therefore wrong whenever phi was non-zero. It now applies
+  `Rz(lambda)` first, matching Qiskit's `U(theta, phi, lambda)` convention up
+  to a global phase. This was found by the first public-corpus benchmark run,
+  where the 8-qubit Grover case failed independent equivalence.
 - **The QASM parser silently dropped every statement after the first on a line.**
   `;` terminates a statement in OpenQASM, not a physical line, but the parser
   treated each line as one statement and discarded the rest:

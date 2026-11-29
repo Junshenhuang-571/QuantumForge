@@ -60,3 +60,36 @@ and random-seed policy in established transpilers; publish compile time,
 equivalence, two-qubit count, depth, and noise assumptions together. The
 [product comparison and roadmap](product-positioning.md) describe the scope and
 the research benchmarks that remain.
+
+
+## Published cross-tool benchmark artifact
+
+`docs/artifacts/optimizer-benchmark.json` is a reproducible comparison against
+Qiskit on the checked-in MQT Bench QASM circuits under
+`tests/mqt_circuits/`. Both compilers receive the same source QASM, linear
+coupling map, basis-gate set and seed; Qiskit runs at optimization level 1
+because levels 2 and 3 drop `swap` gates in the installed 2.6.x release.
+The artifact records the source and both output QASM strings with SHA-256
+digests, per-case resource counts, repeated compile-time observations, and a
+`failures` array. A failed case is recorded there instead of being silently
+omitted; in the published run the array is empty because all ten cases passed.
+
+Regenerate it with:
+
+```sh
+cargo build --release --bin quantumforge
+python tools/validate_optimizer_qiskit.py \
+  --binary target/release/quantumforge.exe \
+  --corpus public --repeats 3 \
+  --benchmark-json docs/artifacts/optimizer-benchmark.json
+```
+
+The first public-corpus run exposed a real defect: `u3(pi/4,-pi/2,0)` was
+parsed with reversed `Rz` order, so the 8-qubit Grover case failed Qiskit's
+equivalence check. The parser now applies `Rz(lambda)` before `Ry(theta)` and
+`Rz(phi)`, matching Qiskit's `U(theta, phi, lambda)` matrix up to a global
+phase. That correction is covered by `tests/qasm_parse_test.rs` and is why the
+artifact reports no failures. The compile-time numbers are wall-clock
+observations on one machine, not a portable performance claim; resource deltas
+show QuantumForge still generates more two-qubit gates and depth than Qiskit on
+this corpus.

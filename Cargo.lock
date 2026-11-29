@@ -1162,6 +1162,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "integer-blossom"
+version = "1.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d1ee12180aedccddfd159e968412302f582ff312a919d58202db4cd52ec83710"
+
+[[package]]
 name = "interpol"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1840,6 +1846,7 @@ dependencies = [
  "criterion",
  "cudarc",
  "faer",
+ "integer-blossom",
  "num-complex",
  "proptest",
  "pyo3",

@@ -794,17 +794,19 @@ impl<'a> QasmParser<'a> {
                 self.circuit.push(Gate::Rz(params[0]), indices[0]);
             }
             "u2" | "U2" => {
-                // u2(phi, lambda) = Rz(phi) Ry(pi/2) Rz(lambda)
-                self.circuit.push(Gate::Rz(params[0]), indices[0]);
+                // Qiskit U2(phi, lambda) = Rz(phi) Ry(pi/2) Rz(lambda) as a
+                // matrix, so apply Rz(lambda) first.
+                self.circuit.push(Gate::Rz(params[1]), indices[0]);
                 self.circuit
                     .push(Gate::Ry(std::f64::consts::FRAC_PI_2), indices[0]);
-                self.circuit.push(Gate::Rz(params[1]), indices[0]);
+                self.circuit.push(Gate::Rz(params[0]), indices[0]);
             }
             "u3" | "U3" => {
-                // u3(theta, phi, lambda) = Rz(phi) Ry(theta) Rz(lambda)
-                self.circuit.push(Gate::Rz(params[1]), indices[0]);
-                self.circuit.push(Gate::Ry(params[0]), indices[0]);
+                // Qiskit U3(theta, phi, lambda) = Rz(phi) Ry(theta) Rz(lambda)
+                // as a matrix, so apply Rz(lambda) first.
                 self.circuit.push(Gate::Rz(params[2]), indices[0]);
+                self.circuit.push(Gate::Ry(params[0]), indices[0]);
+                self.circuit.push(Gate::Rz(params[1]), indices[0]);
             }
             _ => {
                 // Non-parameterized gate — just apply it

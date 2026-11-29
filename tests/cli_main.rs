@@ -218,3 +218,148 @@ fn unknown_command_is_rejected() {
         "it should print the usage: {stdout}"
     );
 }
+
+fn temp_path(name: &str) -> std::path::PathBuf {
+    std::env::temp_dir().join(format!("quantumforge-cli-{}-{name}", std::process::id()))
+}
+
+#[test]
+fn optimize_rejects_invalid_mode_and_zero_qubits() {
+    let (_, stderr, code) = run(&["optimize", "2", "fast", "Circuit[H[0]]"]);
+    assert_eq!(code, 2);
+    assert!(stderr.contains("mode must be"), "got: {stderr}");
+
+    let (_, stderr, code) = run(&["optimize", "0", "all", "Circuit[H[0]]"]);
+    assert_eq!(code, 2);
+    assert!(stderr.contains("positive integer"), "got: {stderr}");
+}
+
+#[test]
+fn optimize_rejects_conflicting_inputs_and_topologies() {
+    let input = temp_path("input.qasm");
+    std::fs::write(&input, "OPENQASM 2.0;\nqreg q[2];\nh q[0];\n").unwrap();
+    let (_, stderr, code) = run(&[
+        "optimize",
+        "2",
+        "all",
+        "--input",
+        input.to_str().unwrap(),
+        "Circuit[H[0]]",
+    ]);
+    assert_eq!(code, 2);
+    assert!(stderr.contains("not both"), "got: {stderr}");
+
+    let topology = temp_path("topology.json");
+    std::fs::write(&topology, "{}").unwrap();
+    let (_, stderr, code) = run(&[
+        "optimize",
+        "2",
+        "all",
+        "--line",
+        "--topology",
+        topology.to_str().unwrap(),
+        "Circuit[H[0]]",
+    ]);
+    assert_eq!(code, 2);
+    assert!(stderr.contains("not both"), "got: {stderr}");
+    let _ = std::fs::remove_file(&input);
+    let _ = std::fs::remove_file(&topology);
+}
+
+#[test]
+fn optimize_rejects_an_invalid_output_format() {
+    let (_, stderr, code) = run(&["optimize", "2", "all", "--format", "yaml", "Circuit[H[0]]"]);
+    assert_eq!(code, 2);
+    assert!(stderr.contains("output format must be"), "got: {stderr}");
+}
+
+#[test]
+fn optimize_rejects_a_directed_edge_absent_from_the_coupling_map() {
+    let topology = temp_path("bad-target.json");
+    std::fs::write(
+        &topology,
+        r#"{"num_qubits":2,"edges":[[0,1]],"native_gates":["x","h","cx"],"directed_cx_edges":[[0,2]]}"#,
+    )
+    .unwrap();
+    let (_, stderr, code) = run(&[
+        "optimize",
+        "2",
+        "all",
+        "--topology",
+        topology.to_str().unwrap(),
+        "Circuit[H[0]]",
+    ]);
+    assert_eq!(code, 2);
+    assert!(
+        stderr.contains("invalid for a 2-qubit target"),
+        "got: {stderr}"
+    );
+    let _ = std::fs::remove_file(&topology);
+}
+
+#[test]
+fn optimize_rejects_a_report_path_that_overwrites_the_input() {
+    let input = temp_path("same.qasm");
+    std::fs::write(&input, "OPENQASM 2.0;\nqreg q[2];\nh q[0];\n").unwrap();
+    let (_, stderr, code) = run(&[
+        "optimize",
+        "2",
+        "all",
+        "--input",
+        input.to_str().unwrap(),
+        "--report",
+        input.to_str().unwrap(),
+    ]);
+    assert_eq!(code, 2);
+    assert!(
+        stderr.contains("resolves to the input file"),
+        "got: {stderr}"
+    );
+    let _ = std::fs::remove_file(&input);
+}
+
+#[test]
+fn thermal_analysis_rejects_large_and_measured_circuits() {
+    let report = temp_path("thermal-report.json");
+    let (_, stderr, code) = run(&[
+        "optimize",
+        "9",
+        "all",
+        "--report",
+        report.to_str().unwrap(),
+        "--thermal",
+        "30",
+        "20",
+        "1",
+        "0.02",
+        "0.2",
+        "Circuit[H[0]]",
+    ]);
+    assert_eq!(code, 2);
+    assert!(stderr.contains("limited to 8 qubits"), "got: {stderr}");
+
+    let (_, stderr, code) = run(&[
+        "optimize",
+        "2",
+        "all",
+        "--report",
+        report.to_str().unwrap(),
+        "--thermal",
+        "30",
+        "20",
+        "1",
+        "0.02",
+        "0.2",
+        "Circuit[H[0],Measure[0,0]]",
+    ]);
+    assert_eq!(code, 2);
+    assert!(stderr.contains("without measurements"), "got: {stderr}");
+    let _ = std::fs::remove_file(&report);
+}
+
+#[test]
+fn estimate_rejects_a_zero_memory_budget() {
+    let (_, stderr, code) = run(&["estimate", "4", "0"]);
+    assert_eq!(code, 2);
+    assert!(stderr.contains("positive integer"), "got: {stderr}");
+}

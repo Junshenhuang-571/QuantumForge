@@ -17,6 +17,8 @@ Start here. Everything is either rendered from the source (rustdoc, on
 | run QAOA on hundreds of qubits | [MPS-based QAOA](wiki/MPS-QAOA.md) |
 | use the Python bindings | [python/README.md](../python/README.md) |
 | see what is and is not tested | [Test coverage](coverage.md) |
+| read the automatic-simulator design contract | [`simulate_auto` spec](simulate-auto-spec.md) |
+| inspect the published Qiskit comparison artifact | [Optimizer benchmark](artifacts/optimizer-benchmark.json) and [workflow](optimizer-experiment-workflow.md) |
 | build a small H/He electronic-structure Hamiltonian | [Quantum chemistry](wiki/Quantum-Chemistry.md) and the [build spec](quantum-chemistry-spec.md) |
 | understand the QFT/QPE conventions and verification | [QFT and phase estimation](wiki/QFT-and-QPE.md) |
 | read the primary-source research behind PDE and chemistry feasibility | [Research notes](research/) |
@@ -35,7 +37,7 @@ Start here. Everything is either rendered from the source (rustdoc, on
 - [Gradient strategies](wiki/Gradient-Strategies.md) — parameter shift / adjoint / backprop / finite difference, automatic selection, and how they are cross-validated
 - [Quantum chemistry](wiki/Quantum-Chemistry.md) — STO-3G integrals on H/He, Jordan–Wigner mapping, ADAPT-VQE, and the explicit limits of the slice
 - [QFT and phase estimation](wiki/QFT-and-QPE.md) — qubit ordering, the verified DFT convention, controlled-gate decompositions, and QPE peak tables
-- [Research notes](research/) — cited primary-source surveys on quantum linear algebra, variational PDE solvers, and nonlinear/hardware feasibility
+- [Research notes](research/) — cited primary-source surveys on quantum linear algebra, variational PDE solvers, nonlinear/hardware feasibility, automatic simulator selection, and optimizer benchmark design
 - [Contributing](wiki/Contributing.md) · [CONTRIBUTING.md](../../CONTRIBUTING.md)
 
 ## API by subsystem

@@ -82,6 +82,20 @@ def build_corpus() -> list[tuple[str, QuantumCircuit]]:
     return circuits
 
 
+def build_public_corpus() -> list[tuple[str, QuantumCircuit]]:
+    """Load the checked-in MQT Bench QASM circuits used by `bench_mqt`.
+
+    These are public benchmark circuits, not a hardware calibration. Reading
+    the same files for both compilers keeps the corpus identical and lets the
+    artifact carry the input QASM for independent reproduction.
+    """
+    root = Path(__file__).resolve().parent.parent / "tests" / "mqt_circuits"
+    circuits: list[tuple[str, QuantumCircuit]] = []
+    for path in sorted(root.glob("*.qasm")):
+        circuits.append((f"mqt-bench-{path.stem}", qasm2.loads(path.read_text(encoding="utf-8"))))
+    return circuits
+
+
 def resource_metrics(circuit: QuantumCircuit) -> dict[str, int]:
     counts = circuit.count_ops()
     return {
@@ -104,6 +118,12 @@ def main() -> int:
         "--no-routing",
         action="store_true",
         help="skip the linear-topology routing pass",
+    )
+    parser.add_argument(
+        "--corpus",
+        choices=("synthetic", "public"),
+        default="synthetic",
+        help="synthetic seeded circuits (CI default) or checked-in MQT Bench QASM circuits",
     )
     parser.add_argument(
         "--benchmark-json",
@@ -134,9 +154,13 @@ def main() -> int:
     source_revision = revision.stdout.strip() if revision.returncode == 0 else None
 
     failures = 0
+    failure_rows: list[dict[str, str]] = []
     benchmark_rows = []
     basis_gates = ["id", "x", "y", "z", "h", "s", "sdg", "t", "tdg", "rx", "ry", "rz", "cx", "cz", "swap"]
-    for name, source_circuit in build_corpus():
+    corpus = build_corpus() if args.corpus == "synthetic" else build_public_corpus()
+    if not corpus:
+        parser.error(f"corpus {args.corpus!r} produced no circuits")
+    for name, source_circuit in corpus:
         source_qasm = qasm2.dumps(source_circuit)
         command = [
             str(binary),
@@ -168,8 +192,9 @@ def main() -> int:
         assert completed is not None
         if completed.returncode != 0:
             failures += 1
-            print(f"FAIL {name}: QuantumForge exited {completed.returncode}", file=sys.stderr)
-            print(completed.stderr.rstrip(), file=sys.stderr)
+            message = completed.stderr.rstrip() or f"exit {completed.returncode}"
+            failure_rows.append({"name": name, "stage": "quantumforge", "message": message})
+            print(f"FAIL {name}: {message}", file=sys.stderr)
             continue
 
         try:
@@ -177,12 +202,16 @@ def main() -> int:
             equivalent = Operator(source_circuit).equiv(Operator(optimized_circuit))
         except Exception as error:  # Qiskit's parser/operator may reject invalid output.
             failures += 1
-            print(f"FAIL {name}: could not validate optimized QASM: {error}", file=sys.stderr)
+            message = f"could not validate optimized QASM: {error}"
+            failure_rows.append({"name": name, "stage": "qasm_validation", "message": message})
+            print(f"FAIL {name}: {message}", file=sys.stderr)
             continue
 
         if not equivalent:
             failures += 1
-            print(f"FAIL {name}: Qiskit found a unitary mismatch", file=sys.stderr)
+            message = "Qiskit found a unitary mismatch"
+            failure_rows.append({"name": name, "stage": "equivalence", "message": message})
+            print(f"FAIL {name}: {message}", file=sys.stderr)
             continue
         qiskit_compile_trials = []
         qiskit_circuit = None
@@ -218,7 +247,9 @@ def main() -> int:
         )
         if not Operator(source_circuit).equiv(Operator(qiskit_baseline)):
             failures += 1
-            print(f"FAIL {name}: Qiskit baseline changed the unitary", file=sys.stderr)
+            message = "Qiskit baseline changed the unitary"
+            failure_rows.append({"name": name, "stage": "qiskit_baseline", "message": message})
+            print(f"FAIL {name}: {message}", file=sys.stderr)
             continue
 
         qf_metrics = resource_metrics(optimized_circuit)
@@ -271,7 +302,10 @@ def main() -> int:
     if args.benchmark_json:
         document = {
             "schema_version": 1,
-            "benchmark": "synthetic_seeded_optimizer_comparison",
+            "benchmark": "synthetic_seeded_optimizer_comparison"
+            if args.corpus == "synthetic"
+            else "mqt_bench_public_optimizer_comparison",
+            "corpus": args.corpus,
             "random_seed": 20261123,
             "compile_repeats": args.repeats,
             "transpiler": {
@@ -291,11 +325,14 @@ def main() -> int:
                 "Compile times exclude independent equivalence checking and are repeated wall-clock observations; compare only on equivalent machines and run conditions.",
                 "QuantumForge timing includes its CLI process startup; Qiskit timing measures the in-process transpile call.",
                 "The synthetic corpus is regression evidence, not a replacement for MQT Bench or hardware workloads.",
+                "The public corpus uses the checked-in MQT Bench QASM files; it is a public benchmark suite, not a hardware calibration or a claim of device performance.",
+                "Failures are recorded in the artifact rather than silently dropped; a failed case has no row in `cases`.",
                 "Both compiler outputs were checked against the same input unitary up to global phase.",
                 "QuantumForge's routed output is compared directly in the input qubit order. Qiskit's baseline self-check uses an UNROUTED transpile, because a routed Qiskit circuit is returned in a permuted qubit order (see TranspileLayout.final_index_layout) and is not directly comparable.",
                 "Qiskit runs at optimization level 1; levels 2 and 3 drop `swap` gates in Qiskit 2.6.x.",
             ],
             "cases": benchmark_rows,
+            "failures": failure_rows,
         }
         args.benchmark_json.parent.mkdir(parents=True, exist_ok=True)
         args.benchmark_json.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")

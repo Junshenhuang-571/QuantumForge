@@ -69,3 +69,62 @@ fn multiline_gate_definition_is_left_intact() {
         "the body must expand to X then H"
     );
 }
+
+#[test]
+fn general_u3_uses_the_qiskit_gate_order() {
+    // Qiskit U(theta, phi, lambda) = Rz(phi) Ry(theta) Rz(lambda) as a matrix,
+    // so the circuit must apply Rz(lambda) FIRST. For theta=pi/4,
+    // phi=-pi/2, lambda=0 the |0> input maps to cos(pi/8)|0> - i sin(pi/8)|1>.
+    let circuit = quantumforge::qasm::parse_qasm(
+        "OPENQASM 2.0;\ninclude \"qelib1.inc\";\nqreg q[1];\nu3(pi/4,-pi/2,0) q[0];",
+    )
+    .expect("parses u3");
+    let state = circuit
+        .run(quantumforge::StateVector::zero(1).unwrap())
+        .unwrap();
+    let amplitudes = state.amplitudes();
+    let cos = (std::f64::consts::PI / 8.0).cos();
+    let sin = (std::f64::consts::PI / 8.0).sin();
+    let magnitude = amplitudes[0].norm_sqr().sqrt();
+    let phase =
+        quantumforge::Complex64::new(amplitudes[0].re / magnitude, amplitudes[0].im / magnitude);
+    let normalized = [amplitudes[0] * phase.conj(), amplitudes[1] * phase.conj()];
+    assert!(
+        (normalized[0].re - cos).abs() < 1e-12 && normalized[0].im.abs() < 1e-12,
+        "|0> amplitude {:?}",
+        normalized[0]
+    );
+    assert!(
+        normalized[1].re.abs() < 1e-12 && (normalized[1].im + sin).abs() < 1e-12,
+        "|1> amplitude {:?}",
+        normalized[1]
+    );
+}
+
+#[test]
+fn general_u2_uses_the_qiskit_gate_order() {
+    // U2(phi, lambda) = Rz(phi) Ry(pi/2) Rz(lambda) as a matrix.
+    let circuit = quantumforge::qasm::parse_qasm(
+        "OPENQASM 2.0;\ninclude \"qelib1.inc\";\nqreg q[1];\nu2(pi/2,0) q[0];",
+    )
+    .expect("parses u2");
+    let state = circuit
+        .run(quantumforge::StateVector::zero(1).unwrap())
+        .unwrap();
+    let amplitudes = state.amplitudes();
+    let s = std::f64::consts::FRAC_1_SQRT_2;
+    let magnitude = amplitudes[0].norm_sqr().sqrt();
+    let phase =
+        quantumforge::Complex64::new(amplitudes[0].re / magnitude, amplitudes[0].im / magnitude);
+    let normalized = [amplitudes[0] * phase.conj(), amplitudes[1] * phase.conj()];
+    assert!(
+        (normalized[0].re - s).abs() < 1e-12,
+        "|0> {:?}",
+        normalized[0]
+    );
+    assert!(
+        (normalized[1].im - s).abs() < 1e-12,
+        "|1> {:?}",
+        normalized[1]
+    );
+}
