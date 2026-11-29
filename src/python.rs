@@ -968,6 +968,103 @@ pub mod python_bindings {
         }
     }
 
+    /// Python wrapper for a fitted quantum kernel ridge model.
+    #[pyclass]
+    struct PyKernelRidgeModel {
+        inner: crate::qml::KernelRidgeModel,
+    }
+
+    #[pymethods]
+    impl PyKernelRidgeModel {
+        fn predict(&self, kernel: Vec<Vec<f64>>) -> PyResult<Vec<f64>> {
+            self.inner
+                .predict(&kernel)
+                .map_err(|error| PyErr::new::<pyo3::exceptions::PyValueError, _>(error.to_string()))
+        }
+
+        fn predict_classes(&self, kernel: Vec<Vec<f64>>) -> PyResult<Vec<i8>> {
+            self.inner
+                .predict_classes(&kernel)
+                .map_err(|error| PyErr::new::<pyo3::exceptions::PyValueError, _>(error.to_string()))
+        }
+
+        #[getter]
+        fn regularization(&self) -> f64 {
+            self.inner.regularization
+        }
+    }
+
+    fn parse_feature_map(name: &str) -> PyResult<crate::qml::FeatureMap> {
+        match name {
+            "angle" | "Angle" => Ok(crate::qml::FeatureMap::Angle),
+            "zz" | "Zz" | "ZZ" => Ok(crate::qml::FeatureMap::Zz),
+            other => Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(format!(
+                "unknown feature map '{other}'; use 'angle' or 'zz'"
+            ))),
+        }
+    }
+
+    #[pyfunction]
+    #[allow(clippy::too_many_arguments)]
+    fn quantum_kernel_value_py(
+        left: Vec<f64>,
+        right: Vec<f64>,
+        feature_map: &str,
+        shots: usize,
+        seed: u64,
+    ) -> PyResult<f64> {
+        let mode = if shots == 0 {
+            crate::qml::KernelMode::Exact
+        } else {
+            crate::qml::KernelMode::Sampled { shots, seed }
+        };
+        let kernel = crate::qml::QuantumKernel {
+            feature_map: parse_feature_map(feature_map)?,
+            mode,
+        };
+        kernel
+            .value(&left, &right)
+            .map_err(|error| PyErr::new::<pyo3::exceptions::PyValueError, _>(error.to_string()))
+    }
+
+    #[pyfunction]
+    fn quantum_kernel_matrix_py(
+        rows: Vec<Vec<f64>>,
+        feature_map: &str,
+        shots: usize,
+        seed: u64,
+    ) -> PyResult<Vec<Vec<f64>>> {
+        let mode = if shots == 0 {
+            crate::qml::KernelMode::Exact
+        } else {
+            crate::qml::KernelMode::Sampled { shots, seed }
+        };
+        let kernel = crate::qml::QuantumKernel {
+            feature_map: parse_feature_map(feature_map)?,
+            mode,
+        };
+        kernel
+            .matrix(&rows, &rows)
+            .map_err(|error| PyErr::new::<pyo3::exceptions::PyValueError, _>(error.to_string()))
+    }
+
+    #[pyfunction]
+    fn kernel_target_alignment_py(matrix: Vec<Vec<f64>>, labels: Vec<i8>) -> PyResult<f64> {
+        crate::qml::kernel_target_alignment(&matrix, &labels)
+            .map_err(|error| PyErr::new::<pyo3::exceptions::PyValueError, _>(error.to_string()))
+    }
+
+    #[pyfunction]
+    fn kernel_ridge_fit_py(
+        matrix: Vec<Vec<f64>>,
+        labels: Vec<i8>,
+        regularization: f64,
+    ) -> PyResult<PyKernelRidgeModel> {
+        crate::qml::KernelRidgeModel::fit(&matrix, &labels, regularization)
+            .map(|inner| PyKernelRidgeModel { inner })
+            .map_err(|error| PyErr::new::<pyo3::exceptions::PyValueError, _>(error.to_string()))
+    }
+
     /// STO-3G electron integrals for H and He, returned as nested matrices.
     #[pyclass]
     #[derive(Clone)]
@@ -2713,6 +2810,11 @@ pub mod python_bindings {
         m.add_function(wrap_pyfunction!(dissipative_prepare_py, m)?)?;
 
         m.add_function(wrap_pyfunction!(qft_circuit_py, m)?)?;
+        m.add_function(wrap_pyfunction!(quantum_kernel_value_py, m)?)?;
+        m.add_function(wrap_pyfunction!(quantum_kernel_matrix_py, m)?)?;
+        m.add_function(wrap_pyfunction!(kernel_target_alignment_py, m)?)?;
+        m.add_function(wrap_pyfunction!(kernel_ridge_fit_py, m)?)?;
+        m.add_class::<PyKernelRidgeModel>()?;
         m.add_function(wrap_pyfunction!(qpe_circuit_py, m)?)?;
         m.add_function(wrap_pyfunction!(sto3g_integrals_py, m)?)?;
         m.add_function(wrap_pyfunction!(molecular_hamiltonian_py, m)?)?;

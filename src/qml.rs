@@ -1,0 +1,410 @@
+//! Quantum kernel methods for machine-learning research.
+//!
+//! This module implements the fidelity kernel `K(x, y) = |<phi(x)|phi(y)>|^2`
+//! with a small set of feature maps, an exact state-vector path and a seeded
+//! sampled path. It also provides kernel-target alignment and kernel ridge
+//! regression so a researcher can run a complete, reproducible experiment
+//! without leaving the crate. The design follows the primary-source
+//! comparison in `docs/research/qml-kernel-design.md`.
+//!
+//! A quantum kernel is not automatically better than a classical one. Report
+//! the feature map, qubits, shots, seed and regularization with every result.
+
+use crate::{Circuit, CircuitOp, Gate, StateVector};
+use std::error::Error;
+use std::fmt;
+
+/// Errors produced by the QML layer.
+#[derive(Clone, Debug, PartialEq)]
+pub enum QmlError {
+    /// The dataset is empty or rows have inconsistent widths.
+    InvalidDataset(String),
+    /// A feature vector does not match the feature map's width.
+    FeatureCountMismatch {
+        /// Expected number of features.
+        expected: usize,
+        /// Supplied number of features.
+        actual: usize,
+    },
+    /// The kernel matrix is not square or does not match the labels.
+    ShapeMismatch(String),
+    /// The regularized kernel matrix could not be solved.
+    SingularKernel,
+    /// A simulator call failed.
+    Simulation(String),
+}
+
+impl fmt::Display for QmlError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidDataset(message) => write!(f, "invalid dataset: {message}"),
+            Self::FeatureCountMismatch { expected, actual } => {
+                write!(f, "feature map expects {expected} features, got {actual}")
+            }
+            Self::ShapeMismatch(message) => write!(f, "shape mismatch: {message}"),
+            Self::SingularKernel => write!(f, "regularized kernel matrix is singular"),
+            Self::Simulation(message) => write!(f, "simulation failed: {message}"),
+        }
+    }
+}
+
+impl Error for QmlError {}
+
+/// The quantum feature map used to encode a data row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FeatureMap {
+    /// One `Rx` rotation per feature, applied to `|0...0>`.
+    Angle,
+    /// Hadamards, per-feature `Rz`, a nearest-neighbour CNOT chain, then
+    /// per-feature `Rz` again (the ZZ feature map used in standard tutorials).
+    Zz,
+}
+
+impl FeatureMap {
+    /// Number of qubits required for a row with `features` entries.
+    pub fn qubits_for(&self, features: usize) -> usize {
+        match self {
+            Self::Angle => features,
+            Self::Zz => features,
+        }
+    }
+}
+
+/// How the kernel fidelity is estimated.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KernelMode {
+    /// Exact inner product from state amplitudes; no sampling.
+    Exact,
+    /// Seeded shots estimating the all-zero probability after the inverse map.
+    Sampled {
+        /// Number of shots per kernel entry.
+        shots: usize,
+        /// Reproducibility seed.
+        seed: u64,
+    },
+}
+
+/// A fidelity quantum kernel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct QuantumKernel {
+    /// Feature map applied to each data row.
+    pub feature_map: FeatureMap,
+    /// Estimation mode.
+    pub mode: KernelMode,
+}
+
+fn encode(map: FeatureMap, features: &[f64]) -> Result<Circuit, QmlError> {
+    let expected = map.qubits_for(features.len());
+    if features.len() != expected {
+        return Err(QmlError::FeatureCountMismatch {
+            expected,
+            actual: features.len(),
+        });
+    }
+    let mut circuit = Circuit::new();
+    match map {
+        FeatureMap::Angle => {
+            for (qubit, &value) in features.iter().enumerate() {
+                circuit.push(Gate::Rx(value), qubit);
+            }
+        }
+        FeatureMap::Zz => {
+            for qubit in 0..features.len() {
+                circuit.push(Gate::H, qubit);
+            }
+            for (qubit, &value) in features.iter().enumerate() {
+                circuit.push(Gate::Rz(value), qubit);
+            }
+            for qubit in 0..features.len().saturating_sub(1) {
+                circuit.cnot(qubit, qubit + 1);
+            }
+            for (qubit, &value) in features.iter().enumerate() {
+                circuit.push(Gate::Rz(value), qubit);
+            }
+        }
+    }
+    Ok(circuit)
+}
+
+fn invert(circuit: &Circuit) -> Circuit {
+    let mut inverse = Circuit::new();
+    for operation in circuit.operations().iter().rev() {
+        match *operation {
+            CircuitOp::SingleQubit { gate, target } => {
+                let inverse_gate = match gate {
+                    Gate::Rx(angle) => Gate::Rx(-angle),
+                    Gate::Ry(angle) => Gate::Ry(-angle),
+                    Gate::Rz(angle) => Gate::Rz(-angle),
+                    Gate::S => Gate::Sdg,
+                    Gate::Sdg => Gate::S,
+                    Gate::T => Gate::Tdg,
+                    Gate::Tdg => Gate::T,
+                    other => other,
+                };
+                inverse.push(inverse_gate, target);
+            }
+            CircuitOp::Cnot { control, target } => inverse.cnot(control, target),
+            CircuitOp::Cz { first, second } => inverse.cz(first, second),
+            CircuitOp::Swap { first, second } => inverse.swap(first, second),
+            _ => {}
+        }
+    }
+    inverse
+}
+
+fn exact_fidelity(map: FeatureMap, left: &[f64], right: &[f64]) -> Result<f64, QmlError> {
+    let qubits = map.qubits_for(left.len());
+    let build = |features: &[f64]| -> Result<StateVector, QmlError> {
+        let circuit = encode(map, features)?;
+        circuit
+            .run(StateVector::zero(qubits).map_err(|e| QmlError::Simulation(e.to_string()))?)
+            .map_err(|e| QmlError::Simulation(e.to_string()))
+    };
+    let a = build(left)?;
+    let b = build(right)?;
+    let mut real = 0.0f64;
+    let mut imaginary = 0.0f64;
+    for (amplitude_a, amplitude_b) in a.amplitudes().iter().zip(b.amplitudes().iter()) {
+        real += amplitude_a.re * amplitude_b.re + amplitude_a.im * amplitude_b.im;
+        imaginary += amplitude_a.re * amplitude_b.im - amplitude_a.im * amplitude_b.re;
+    }
+    Ok(real * real + imaginary * imaginary)
+}
+
+fn sampled_fidelity(
+    map: FeatureMap,
+    left: &[f64],
+    right: &[f64],
+    shots: usize,
+    seed: u64,
+) -> Result<f64, QmlError> {
+    if shots == 0 {
+        return Err(QmlError::InvalidDataset(
+            "sampled kernels require at least one shot".to_owned(),
+        ));
+    }
+    let qubits = map.qubits_for(left.len());
+    let mut circuit = encode(map, left)?;
+    for operation in invert(&encode(map, right)?).operations() {
+        match *operation {
+            CircuitOp::SingleQubit { gate, target } => circuit.push(gate, target),
+            CircuitOp::Cnot { control, target } => circuit.cnot(control, target),
+            CircuitOp::Cz { first, second } => circuit.cz(first, second),
+            CircuitOp::Swap { first, second } => circuit.swap(first, second),
+            _ => {}
+        }
+    }
+    // `run_shots` reports classical bits only; without explicit Measure
+    // operations every shot lands in the empty-bitstring bucket.
+    for qubit in 0..qubits {
+        circuit.measure(qubit, qubit);
+    }
+    let state = StateVector::zero(qubits).map_err(|e| QmlError::Simulation(e.to_string()))?;
+    let result = circuit
+        .run_shots(&state, shots, seed)
+        .map_err(|e| QmlError::Simulation(e.to_string()))?;
+    let zero = vec![0u8; qubits];
+    Ok(result.counts.get(&zero).copied().unwrap_or(0) as f64 / shots as f64)
+}
+
+impl QuantumKernel {
+    /// Evaluates one kernel entry.
+    ///
+    /// Identical rows return exactly `1.0` even in sampled mode, following
+    /// Qiskit's `evaluate_duplicates = off_diagonal` convention: evaluating
+    /// the diagonal by shots only adds noise.
+    pub fn value(&self, left: &[f64], right: &[f64]) -> Result<f64, QmlError> {
+        if left == right {
+            return Ok(1.0);
+        }
+        match self.mode {
+            KernelMode::Exact => exact_fidelity(self.feature_map, left, right),
+            KernelMode::Sampled { shots, seed } => {
+                sampled_fidelity(self.feature_map, left, right, shots, seed)
+            }
+        }
+    }
+
+    /// Builds a kernel matrix between two datasets.
+    pub fn matrix(
+        &self,
+        rows: &[Vec<f64>],
+        columns: &[Vec<f64>],
+    ) -> Result<Vec<Vec<f64>>, QmlError> {
+        if rows.first().is_none_or(|row| row.is_empty())
+            || columns.first().is_none_or(|row| row.is_empty())
+        {
+            return Err(QmlError::InvalidDataset(
+                "kernel datasets must be non-empty with at least one feature".to_owned(),
+            ));
+        }
+        let width = rows[0].len();
+        if rows
+            .iter()
+            .chain(columns.iter())
+            .any(|row| row.len() != width)
+        {
+            return Err(QmlError::InvalidDataset(
+                "all rows must have the same number of features".to_owned(),
+            ));
+        }
+        rows.iter()
+            .map(|left| {
+                columns
+                    .iter()
+                    .map(|right| self.value(left, right))
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .collect()
+    }
+}
+
+/// Kernel-target alignment of a square kernel matrix against `+/-1` labels.
+///
+/// This is the normalized Frobenius inner product between `K` and `y y^T`,
+/// bounded by `[-1, 1]`. It is a diagnostic, not a generalization guarantee.
+pub fn kernel_target_alignment(kernel: &[Vec<f64>], labels: &[i8]) -> Result<f64, QmlError> {
+    let n = kernel.len();
+    if n == 0 || labels.len() != n {
+        return Err(QmlError::ShapeMismatch(
+            "kernel must be square and match the label count".to_owned(),
+        ));
+    }
+    if kernel.iter().any(|row| row.len() != n) {
+        return Err(QmlError::ShapeMismatch("kernel is not square".to_owned()));
+    }
+    let mut numerator = 0.0f64;
+    let mut denominator = 0.0f64;
+    for i in 0..n {
+        for j in 0..n {
+            numerator += f64::from(labels[i]) * f64::from(labels[j]) * kernel[i][j];
+            denominator += kernel[i][j] * kernel[i][j];
+        }
+    }
+    if denominator == 0.0 {
+        return Err(QmlError::SingularKernel);
+    }
+    Ok(numerator / ((n as f64) * denominator.sqrt()))
+}
+
+fn solve(matrix: &[Vec<f64>], rhs: &[f64]) -> Result<Vec<f64>, QmlError> {
+    let n = rhs.len();
+    if matrix.len() != n || matrix.iter().any(|row| row.len() != n) {
+        return Err(QmlError::ShapeMismatch(
+            "linear system must be square and match the right-hand side".to_owned(),
+        ));
+    }
+    let mut augmented: Vec<Vec<f64>> = matrix
+        .iter()
+        .zip(rhs.iter())
+        .map(|(row, &value)| {
+            let mut line = row.clone();
+            line.push(value);
+            line
+        })
+        .collect();
+    for column in 0..n {
+        let pivot = (column..n)
+            .max_by(|a, b| {
+                augmented[*a][column]
+                    .abs()
+                    .partial_cmp(&augmented[*b][column].abs())
+                    .unwrap()
+            })
+            .unwrap();
+        if augmented[pivot][column].abs() < 1e-12 {
+            return Err(QmlError::SingularKernel);
+        }
+        augmented.swap(column, pivot);
+        for row in (column + 1)..n {
+            let factor = augmented[row][column] / augmented[column][column];
+            for k in column..=n {
+                augmented[row][k] -= factor * augmented[column][k];
+            }
+        }
+    }
+    let mut solution = vec![0.0f64; n];
+    for row in (0..n).rev() {
+        let mut value = augmented[row][n];
+        for column in (row + 1)..n {
+            value -= augmented[row][column] * solution[column];
+        }
+        solution[row] = value / augmented[row][row];
+    }
+    Ok(solution)
+}
+
+/// A fitted kernel ridge regression model for `+/-1` labels.
+#[derive(Clone, Debug, PartialEq)]
+pub struct KernelRidgeModel {
+    /// Dual coefficients, one per training row.
+    pub coefficients: Vec<f64>,
+    /// Regularization strength used during fitting.
+    pub regularization: f64,
+}
+
+impl KernelRidgeModel {
+    /// Fits `(K + lambda I) alpha = y`.
+    pub fn fit(kernel: &[Vec<f64>], labels: &[i8], regularization: f64) -> Result<Self, QmlError> {
+        let n = labels.len();
+        if n == 0 || kernel.len() != n || kernel.iter().any(|row| row.len() != n) {
+            return Err(QmlError::ShapeMismatch(
+                "kernel must be square and match the label count".to_owned(),
+            ));
+        }
+        if !regularization.is_finite() || regularization < 0.0 {
+            return Err(QmlError::InvalidDataset(
+                "regularization must be finite and non-negative".to_owned(),
+            ));
+        }
+        let matrix: Vec<Vec<f64>> = kernel
+            .iter()
+            .enumerate()
+            .map(|(row, values)| {
+                values
+                    .iter()
+                    .enumerate()
+                    .map(|(column, &value)| {
+                        value + if row == column { regularization } else { 0.0 }
+                    })
+                    .collect()
+            })
+            .collect();
+        let targets: Vec<f64> = labels.iter().map(|&value| f64::from(value)).collect();
+        Ok(Self {
+            coefficients: solve(&matrix, &targets)?,
+            regularization,
+        })
+    }
+
+    /// Predicts real-valued scores; the class is `sign(score)`.
+    pub fn predict(&self, kernel: &[Vec<f64>]) -> Result<Vec<f64>, QmlError> {
+        if kernel
+            .iter()
+            .any(|row| row.len() != self.coefficients.len())
+        {
+            return Err(QmlError::ShapeMismatch(
+                "test kernel columns must match the training row count".to_owned(),
+            ));
+        }
+        kernel
+            .iter()
+            .map(|row| {
+                Ok(row
+                    .iter()
+                    .zip(self.coefficients.iter())
+                    .map(|(value, coefficient)| value * coefficient)
+                    .sum())
+            })
+            .collect()
+    }
+
+    /// Predicts `+1` / `-1` classes.
+    pub fn predict_classes(&self, kernel: &[Vec<f64>]) -> Result<Vec<i8>, QmlError> {
+        Ok(self
+            .predict(kernel)?
+            .into_iter()
+            .map(|score| if score >= 0.0 { 1 } else { -1 })
+            .collect())
+    }
+}

@@ -2,7 +2,23 @@
 
 ## [Unreleased]
 
+### Fixed
+- **Sampled quantum kernels now measure all qubits explicitly.** The first
+  implementation reused `Circuit::run_shots` without `Measure` operations, so
+  every shot landed in the empty-bitstring bucket and the estimate was zero.
+  The inverse feature-map circuit now appends one `Measure` per qubit before
+  sampling; `tests/qml.rs` checks the sampled kernel against the exact one.
+
 ### Added
+- **Quantum kernel QML layer (`src/qml.rs`, 6 tests).** `FeatureMap::Angle` and
+  `FeatureMap::Zz` encode data rows into circuits; `QuantumKernel` computes
+  `|⟨φ(x)|φ(y)⟩|²` either exactly from amplitudes or from seeded shots of the
+  inverse map. `kernel_target_alignment` and `KernelRidgeModel` complete an
+  end-to-end classification experiment. The design was compared against
+  PennyLane, Qiskit Machine Learning and QuASK before implementation; the
+  comparison and explicit non-goals are in `docs/research/qml-kernel-design.md`.
+  Python gains `quantum_kernel_value`, `quantum_kernel_matrix`,
+  `kernel_target_alignment`, `kernel_ridge_fit` and `KernelRidgeModel`.
 - **`simulate_auto` design contract and its research basis.** `docs/simulate-auto-spec.md`
   defines the query/metadata interface, cheap classification signals, decision
   order, fail-closed rules and build order. It was written after the cited

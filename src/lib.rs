@@ -371,6 +371,26 @@
 //! assert_eq!(hamiltonian.qubits(), 2);
 //! ```
 //!
+//! # Quantum kernel learning
+//!
+//! [`qml`] implements the fidelity kernel `|⟨φ(x)|φ(y)⟩|²` with exact and
+//! seeded sampled estimation, plus kernel-target alignment and kernel ridge
+//! regression. It is a substrate for reproducible QML experiments, not a
+//! claim of quantum advantage: every circuit here is classically simulated.
+//!
+//! ```
+//! use quantumforge::qml::{kernel_target_alignment, FeatureMap, KernelMode, KernelRidgeModel, QuantumKernel};
+//!
+//! let rows = vec![vec![-1.0], vec![1.0]];
+//! let labels = [-1i8, 1];
+//! let kernel = QuantumKernel { feature_map: FeatureMap::Angle, mode: KernelMode::Exact };
+//! let matrix = kernel.matrix(&rows, &rows).unwrap();
+//! let alignment = kernel_target_alignment(&matrix, &labels).unwrap();
+//! let model = KernelRidgeModel::fit(&matrix, &labels, 1e-6).unwrap();
+//! assert!((-1.0..=1.0).contains(&alignment));
+//! assert_eq!(model.predict_classes(&matrix).unwrap(), vec![-1, 1]);
+//! ```
+//!
 //! # Scope and limitations
 //!
 //! - State-vector memory is exponential in qubit count; density matrices
@@ -417,6 +437,8 @@ pub mod qaoa_transfer;
 pub mod qasm;
 pub mod qasm_export;
 pub mod qec;
+/// Quantum kernel methods for machine-learning research.
+pub mod qml;
 pub mod qtm;
 pub mod quantum;
 pub mod readout;

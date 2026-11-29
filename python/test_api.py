@@ -421,6 +421,21 @@ def test_chemistry_and_qpe():
     check("adapt-vqe operators", result.operators == [])
 
 
+def test_quantum_kernels():
+    rows = [[-1.0], [1.0], [0.5]]
+    labels = [-1, 1, 1]
+    matrix = qf.quantum_kernel_matrix(rows, "angle", 0, 0)
+    check("kernel diagonal", all(abs(matrix[i][i] - 1.0) < 1e-12 for i in range(3)))
+    check("kernel symmetric", all(abs(matrix[i][j] - matrix[j][i]) < 1e-12 for i in range(3) for j in range(3)))
+    alignment = qf.kernel_target_alignment(matrix, labels)
+    check("alignment bounded", -1.0 <= alignment <= 1.0, alignment)
+    check("kernel value", abs(qf.quantum_kernel_value([-1.0], [1.0], "angle", 0, 0) - matrix[0][1]) < 1e-12)
+    model = qf.kernel_ridge_fit(matrix, labels, 1e-6)
+    predicted = model.predict_classes(matrix)
+    check("kernel ridge shape", len(predicted) == 3, predicted)
+    check("kernel ridge regularization", model.regularization == 1e-6)
+
+
 def main():
     test_rational()
     test_exact_complex()
@@ -434,6 +449,7 @@ def main():
     test_qtm()
     test_thermodynamics()
     test_chemistry_and_qpe()
+    test_quantum_kernels()
     if failures:
         print(f"\n{len(failures)} FAILED: {failures}")
         return 1

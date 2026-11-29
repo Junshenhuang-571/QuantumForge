@@ -356,6 +356,10 @@ Constructors: `repetition_code_bitflip(n)`, `repetition_code_phaseflip(n)`,
 | name | returns |
 | --- | --- |
 | `qft_circuit_py(num_qubits)` | `Circuit` |
+| `quantum_kernel_value_py(x, y, feature_map, shots, seed)` | `float`; `shots=0` is exact |
+| `quantum_kernel_matrix_py(rows, feature_map, shots, seed)` | `list[list[float]]` |
+| `kernel_target_alignment_py(matrix, labels)` | `float` in `[-1, 1]` |
+| `kernel_ridge_fit_py(matrix, labels, regularization)` | `KernelRidgeModel` |
 | `qpe_circuit_py(unitary, precision_qubits)` | `Circuit` for phase estimation |
 | `sto3g_integrals_py(elements, positions)` | `ElectronIntegrals` (STO-3G on H/He) |
 | `molecular_hamiltonian_py(integrals, mapping)` | `PauliSum`; mapping is `jordan-wigner` |
@@ -597,3 +601,26 @@ gate name. All raise `ValueError` on malformed input.
 there are no effective core potentials, relativistic corrections or
 first-principles iron. See [quantum chemistry](../docs/wiki/Quantum-Chemistry.md)
 and [QFT/QPE](../docs/wiki/QFT-and-QPE.md) for scope and conventions.
+
+
+## Quantum kernels and QML
+
+`feature_map` is `"angle"` (one Rx rotation per feature) or `"zz"` (Hadamards,
+per-feature Rz, a CNOT chain, then per-feature Rz). `shots=0` uses exact state
+amplitudes; a positive shot count uses seeded measurement of the inverse
+feature map, and identical rows always return exactly `1.0`.
+
+```python
+import quantumforge as qf
+
+rows = [[-1.0], [1.0], [0.5]]
+labels = [-1, 1, 1]
+K = qf.quantum_kernel_matrix(rows, "angle", 0, 0)
+alignment = qf.kernel_target_alignment(K, labels)
+model = qf.kernel_ridge_fit(K, labels, 1e-6)
+print(model.predict_classes(K), alignment, model.regularization)
+```
+
+`KernelRidgeModel` exposes `predict(kernel)`, `predict_classes(kernel)` and
+`regularization`. The design comparison is in
+`docs/research/qml-kernel-design.md`.
