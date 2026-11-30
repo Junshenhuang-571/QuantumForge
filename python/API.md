@@ -427,8 +427,8 @@ ground-state energy.
 ## Circuit optimization
 
 `OptimizeConfig.all()` and `OptimizeConfig.conservative()` return presets;
-`optimize_circuit_py(circuit, config)` rewrites a `Circuit` in place and returns
-the operation count removed.
+`optimize_circuit_py(circuit, config)` returns a new optimized `Circuit`; the
+input object is unchanged. Compare the exported QASM to see what changed.
 
 ---
 

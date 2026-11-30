@@ -47,6 +47,8 @@ Start here. Everything is either rendered from the source (rustdoc, on
 - [Good first issues](good-first-issues.md) — six ready-to-open tasks for outside contributors
 - [QC-Devs integration proposal](qcdevs-integration-proposal.md) — the named ecosystem integration we want
 - [Installation](../INSTALL.md) — wheel, crate and source-distribution setup
+- [Experimental scope](experimental-scope.md) — provider scaffolds and the unverified GPU feature
+- [Runnable tutorials](tutorials.md) — three deterministic Python scripts with fixed output
 - [Research notes](research/) — cited primary-source surveys on quantum linear algebra, variational PDE solvers, nonlinear/hardware feasibility, automatic simulator selection, and optimizer benchmark design
 - [Contributing](wiki/Contributing.md) · [CONTRIBUTING.md](../../CONTRIBUTING.md)
 

@@ -8,8 +8,16 @@
   every shot landed in the empty-bitstring bucket and the estimate was zero.
   The inverse feature-map circuit now appends one `Measure` per qubit before
   sampling; `tests/qml.rs` checks the sampled kernel against the exact one.
+- **Python API doc for `optimize_circuit_py`.** The API reference claimed the
+  function returned an operation count; it returns a new optimized `Circuit`
+  and leaves the input unchanged. The tutorial and docs now match the code.
 
 ### Added
+- **Experimental scope and runnable tutorials.** Provider scaffolds are also
+  reachable through `quantumforge::experimental`, whose `STATUS` constant says
+  they are unsupported; `docs/experimental-scope.md` states the boundary.
+  Three deterministic scripts under `examples/python/` cover kernel
+  classification, reservoir readout and a QASM optimizer round-trip.
 - **Distribution and contributor surface.** `INSTALL.md` documents the wheel,
   source distribution, crate versions and verification commands; a 0.2.10 sdist
   was built and placed in `dist/`. `README.md` now states a single three-month

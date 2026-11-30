@@ -435,6 +435,20 @@ pub mod collisional;
 pub mod cuda;
 pub mod dissipative;
 pub mod experiment;
+/// Unsupported experimental interfaces that are not part of the supported simulator surface.
+pub mod experimental {
+    /// Marker stating the support status of everything in this namespace.
+    pub const STATUS: &str = "unsupported experimental interfaces";
+    #[cfg(feature = "ibm")]
+    /// IBM Quantum provider scaffold, available only with the `ibm` feature.
+    pub use crate::hardware::ibm;
+    #[cfg(feature = "ionq")]
+    /// IonQ provider scaffold, available only with the `ionq` feature.
+    pub use crate::hardware::ionq;
+    #[cfg(feature = "rigetti")]
+    /// Rigetti provider scaffold, available only with the `rigetti` feature.
+    pub use crate::hardware::rigetti;
+}
 #[cfg(feature = "llvm")]
 pub mod llvm_backend;
 pub mod mbqc;

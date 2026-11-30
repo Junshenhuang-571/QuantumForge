@@ -6,7 +6,7 @@ QuantumForge is an open-source, local-first quantum simulation and research tool
 
 Focus for the next three months: a local, reproducible, shot-aware workbench for quantum-ML experiments. See the [three-month roadmap](docs/roadmap.md) for the scoped deliverables; everything else in this README is context, not the current promise.
 
-It is a **classical simulator**, not a connection to quantum hardware. The project is pre-1.0, so APIs may change. State-vector memory grows exponentially with qubit count; density matrices are for smaller systems. IBM Quantum, IonQ, and Rigetti modules are interface scaffolds, without device discovery or job submission.
+It is a **classical simulator**, not a connection to quantum hardware. The project is pre-1.0, so APIs may change. State-vector memory grows exponentially with qubit count; density matrices are for smaller systems. IBM Quantum, IonQ, and Rigetti modules are [interface scaffolds](docs/experimental-scope.md), without device discovery or job submission.
 
 QuantumForge is not yet a replacement for mature hardware compilers such as Qiskit or TKET. Its product direction is a reproducible local workbench for comparing circuit transformations and noise assumptions. See the [sourced platform comparison and commercial product hypotheses](docs/product-positioning.md) for the current scope, gaps, and evidence needed to validate that direction.
 
@@ -133,6 +133,7 @@ The simulator uses floating point. Exact rational arithmetic is available in the
 | Explore tensor networks beyond small state vectors | MPS, TEBD, DMRG, and [MPS QAOA](docs/wiki/MPS-QAOA.md) |
 | Build or verify quantum error-correcting codes | `qec` module and [QEC guide](docs/wiki/QEC-Codes.md) |
 | Use the library from Python | [Python setup and examples](python/README.md) and [API reference](python/API.md) |
+| Run short verified examples | [Runnable tutorials](docs/tutorials.md) — kernel, reservoir and optimizer round-trip |
 | Explore QFT and phase estimation | [QFT and QPE guide](docs/wiki/QFT-and-QPE.md) and the `algorithms` API docs |
 | Run a reproducible quantum-kernel experiment | [Quantum kernel guide](docs/wiki/Quantum-Kernels.md) — exact/seeded sampled fidelity, alignment and ridge head |
 | Turn a time series into fixed quantum features | [Quantum reservoir guide](docs/wiki/Quantum-Reservoir.md) — seeded dynamics, washout and ridge readout |
