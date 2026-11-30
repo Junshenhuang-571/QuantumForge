@@ -11,7 +11,10 @@
 //! the feature map, qubits, shots, seed and regularization with every result.
 
 use crate::quantum::{HilbertSpace, Operator};
-use crate::{Circuit, CircuitOp, Complex64, Gate, ParameterizedCircuit, StateVector};
+use crate::{
+    Adam, Circuit, CircuitOp, Complex64, Gate, ParameterizedCircuit, QmlTrainingConfig,
+    SingleQubitObservable, SmallRng, StateVector,
+};
 use std::error::Error;
 use std::fmt;
 
@@ -446,6 +449,21 @@ pub fn stabilize_kernel_matrix(
     matrix: &[Vec<f64>],
     method: PsdMethod,
 ) -> Result<(Vec<Vec<f64>>, f64), QmlError> {
+    stabilize_kernel_matrix_with_diagonal(matrix, method, false)
+        .map(|(repaired, minimum, _)| (repaired, minimum))
+}
+
+/// Repairs a kernel matrix and optionally rescales it to unit diagonal.
+///
+/// Rescaling divides `K[i][j]` by `sqrt(K[i][i] * K[j][j])`. This is a cheap
+/// correlation normalization, not the semidefinite program used by
+/// PennyLane's `closest_psd_matrix(fix_diagonal=True)`. The boolean in the
+/// result says whether rescaling was applied.
+pub fn stabilize_kernel_matrix_with_diagonal(
+    matrix: &[Vec<f64>],
+    method: PsdMethod,
+    fix_diagonal: bool,
+) -> Result<(Vec<Vec<f64>>, f64, bool), QmlError> {
     let symmetric = symmetrize(matrix)?;
     let n = symmetric.len();
     let space = HilbertSpace::new(vec![n]).map_err(|e| QmlError::Simulation(e.to_string()))?;
@@ -460,8 +478,8 @@ pub fn stabilize_kernel_matrix(
         .map_err(|e| QmlError::Simulation(e.to_string()))?;
     let eigenvalues = system.eigenvalues().to_vec();
     let minimum = eigenvalues.first().copied().unwrap_or(0.0);
-    if minimum >= 0.0 && method == PsdMethod::Clip {
-        return Ok((symmetric, minimum));
+    if minimum >= 0.0 && method == PsdMethod::Clip && !fix_diagonal {
+        return Ok((symmetric, minimum, false));
     }
     let repaired = match method {
         PsdMethod::Clip => {
@@ -493,7 +511,25 @@ pub fn stabilize_kernel_matrix(
                 .collect()
         }
     };
-    Ok((repaired, minimum))
+    if !fix_diagonal {
+        return Ok((repaired, minimum, false));
+    }
+    let mut scales = vec![0.0f64; n];
+    for (index, scale) in scales.iter_mut().enumerate() {
+        let value = repaired[index][index];
+        if !value.is_finite() || value <= 0.0 {
+            return Err(QmlError::SingularKernel);
+        }
+        *scale = value.sqrt();
+    }
+    let normalized = (0..n)
+        .map(|i| {
+            (0..n)
+                .map(|j| repaired[i][j] / (scales[i] * scales[j]))
+                .collect()
+        })
+        .collect();
+    Ok((normalized, minimum, true))
 }
 
 fn inner(left: &[Complex64], right: &[Complex64]) -> Complex64 {
@@ -598,4 +634,84 @@ pub fn quantum_natural_gradient(
         })
         .collect::<Vec<Vec<f64>>>();
     solve(&matrix, gradient)
+}
+
+impl ParameterizedCircuit {
+    /// Trains a binary classifier with quantum natural gradient preconditioning.
+    ///
+    /// For each minibatch the QFIM is averaged over the encoded inputs, then
+    /// `(F + regularization I)^-1 grad` is passed to Adam. This is the full
+    /// pure-state QFIM, not PennyLane's block-diagonal approximation, so the
+    /// cost grows with the parameter count.
+    #[allow(clippy::too_many_arguments)]
+    pub fn train_binary_classifier_qng(
+        &self,
+        data: &[(Vec<f64>, f64)],
+        parameters: &[f64],
+        qubits: usize,
+        observable: SingleQubitObservable,
+        observable_qubit: usize,
+        config: QmlTrainingConfig,
+        regularization: f64,
+    ) -> Result<Vec<f64>, QmlError> {
+        if !config.learning_rate.is_finite()
+            || config.learning_rate <= 0.0
+            || config.batch_size == 0
+        {
+            return Err(QmlError::InvalidDataset(
+                "QNG training needs a positive learning rate and batch size".to_owned(),
+            ));
+        }
+        self.binary_cross_entropy_and_gradient(
+            data,
+            parameters,
+            qubits,
+            observable,
+            observable_qubit,
+        )
+        .map_err(|error| QmlError::Simulation(error.to_string()))?;
+        let count = self.parameter_count();
+        let mut weights = parameters.to_vec();
+        let mut optimizer = Adam::new(count);
+        let mut order: Vec<usize> = (0..data.len()).collect();
+        let mut rng = SmallRng::seeded(config.seed);
+        for _ in 0..config.epochs {
+            for index in (1..order.len()).rev() {
+                let other = (rng.next_u64() as usize) % (index + 1);
+                order.swap(index, other);
+            }
+            for indices in order.chunks(config.batch_size) {
+                let batch: Vec<(Vec<f64>, f64)> =
+                    indices.iter().map(|&index| data[index].clone()).collect();
+                let (_, gradient) = self
+                    .binary_cross_entropy_and_gradient(
+                        &batch,
+                        &weights,
+                        qubits,
+                        observable,
+                        observable_qubit,
+                    )
+                    .map_err(|error| QmlError::Simulation(error.to_string()))?;
+                let mut fisher = vec![vec![0.0f64; count]; count];
+                for (inputs, _) in &batch {
+                    let contribution = quantum_fisher_matrix(self, &weights, inputs, qubits)?;
+                    for row in 0..count {
+                        for column in 0..count {
+                            fisher[row][column] += contribution[row][column];
+                        }
+                    }
+                }
+                for row in fisher.iter_mut() {
+                    for value in row.iter_mut() {
+                        *value /= batch.len() as f64;
+                    }
+                }
+                let natural = quantum_natural_gradient(&fisher, &gradient, regularization)?;
+                optimizer
+                    .update(&mut weights, &natural, config.learning_rate)
+                    .map_err(|error| QmlError::Simulation(error.to_string()))?;
+            }
+        }
+        Ok(weights)
+    }
 }

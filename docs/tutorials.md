@@ -11,6 +11,7 @@ python examples/python/quantum_kernel_tutorial.py
 
 Builds an angle-kernel matrix, repairs it with PSD clipping, fits a ridge model
 and prints predictions. See [Quantum Kernels](wiki/Quantum-Kernels.md).
+A notebook version is in `examples/python/quantum_kernel_tutorial.ipynb`.
 
 ## Quantum reservoir time series
 

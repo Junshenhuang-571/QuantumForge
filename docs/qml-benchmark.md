@@ -26,6 +26,9 @@ regularization, elapsed wall time, a `failures` array, and one
 | Angle-kernel classification, exact | accuracy 0.9167 | RBF ridge 0.9167 | Tie on this toy task |
 | Angle-kernel classification, 1024 shots | accuracy 0.5833 | RBF ridge 0.9167 | Sampling hurt; PSD repair was applied and disclosed |
 | Reservoir next-step sine prediction | RMSE 0.6971 | lag-feature ridge RMSE 0.0690 | The classical baseline wins clearly |
+| Reservoir NARMA-10 prediction | RMSE 0.1344 | lag-feature ridge RMSE 0.0105 | The classical baseline wins clearly |
+
+The NARMA inputs are scaled by 0.2 so the recurrence stays bounded; this is part of the reported config.
 
 The sampled-kernel run took about 19.7 seconds locally because each of the
 24×24 kernel entries is estimated from shots. That cost is part of the

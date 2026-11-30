@@ -360,7 +360,7 @@ Constructors: `repetition_code_bitflip(n)`, `repetition_code_phaseflip(n)`,
 | `quantum_kernel_matrix_py(rows, feature_map, shots, seed)` | `list[list[float]]` |
 | `kernel_target_alignment_py(matrix, labels)` | `float` in `[-1, 1]` |
 | `kernel_ridge_fit_py(matrix, labels, regularization)` | `KernelRidgeModel` |
-| `stabilize_kernel_matrix_py(matrix, method)` | `(matrix, min_eigenvalue)`; method `clip` or `shift` |
+| `stabilize_kernel_matrix_py(matrix, method, fix_diagonal=False)` | `(matrix, min_eigenvalue)`; method `clip` or `shift` |
 | `quantum_natural_gradient_py(fisher, gradient, regularization)` | `list[float]` |
 | `ExperimentReport(experiment, git_sha)` | provenance object |
 | `quantum_reservoir_features_py(inputs, qubits, seed, washout, layers, quadratic_features)` | `list[list[float]]` |
@@ -368,6 +368,7 @@ Constructors: `repetition_code_bitflip(n)`, `repetition_code_phaseflip(n)`,
 | `MpsReservoir(qubits, max_bond, seed, washout, layers, quadratic_features)` | MPS-backed reservoir for wider registers |
 | `ParameterizedCircuit.quantum_fisher(params, inputs, qubits)` | full pure-state QFIM |
 | `ParameterizedCircuit.train_binary_classifier(...)` | trained parameters |
+| `ParameterizedCircuit.train_binary_classifier_qng(...)` | trained parameters with QFIM preconditioning |
 | `RidgeReadout.fit(features, targets, alpha)` | `RidgeReadout` |
 | `qpe_circuit_py(unitary, precision_qubits)` | `Circuit` for phase estimation |
 | `sto3g_integrals_py(elements, positions)` | `ElectronIntegrals` (STO-3G on H/He) |
@@ -666,7 +667,9 @@ comparison is in `docs/research/qrc-design.md`.
 ## PSD repair, QNG and provenance
 
 `stabilize_kernel_matrix` symmetrises a sampled kernel and either clips negative
-eigenvalues (`clip`) or shifts the diagonal (`shift`). It returns the repaired
+eigenvalues (`clip`) or shifts the diagonal (`shift`). `fix_diagonal=True` then
+rescales to unit diagonal by correlation normalization; this is not the SDP
+variant of `closest_psd_matrix`. It returns the repaired
 matrix and the original minimum eigenvalue, so no repair is silent.
 
 ```python
@@ -681,5 +684,7 @@ print(report.to_json())
 
 `ParameterizedCircuit.train_binary_classifier(data, params, qubits,
 observable, observable_qubit, learning_rate, epochs, batch_size, seed)` exposes
-the existing Adam/parameter-shift classifier. See
+the existing Adam/parameter-shift classifier. `train_binary_classifier_qng`
+adds a `regularization` argument and averages the pure-state QFIM over each
+minibatch. See
 `docs/research/qml-advanced-design.md` and `docs/qml-benchmark.md`.

@@ -13,6 +13,18 @@
   and leaves the input unchanged. The tutorial and docs now match the code.
 
 ### Added
+- **Closed issue work: PSD diagonal repair, QNG training, NARMA-10 and a notebook.**
+  `stabilize_kernel_matrix_with_diagonal` restores unit diagonal by disclosed
+  correlation normalization; the existing function is unchanged.
+  `train_binary_classifier_qng` averages the pure-state QFIM over each minibatch
+  and precondition gradients through Adam. `tools/benchmark_qml.py` now reports
+  NARMA-10 against lag-feature ridge (quantum RMSE 0.1344, classical 0.0105),
+  and a deterministic kernel notebook was added.
+
+### Fixed
+- **NARMA-10 input scale.** The first benchmark run produced `NaN` because the
+  recurrence diverged with unscaled inputs. Inputs are now scaled by 0.2 and the
+  scale is recorded in the artifact config.
 - **Community entry points.** GitHub Discussions is enabled and six drafted
   good-first issues were opened as issues #4-#9. `docs/good-first-issues.md`
   links the live issues, and the README points contributors to both channels.

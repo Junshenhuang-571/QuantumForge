@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "generated_at": "2026-11-30T03:26:05.182747+00:00",
-  "git_sha": "22729ae033822765fefe817d21f5065bef6e1a3f",
+  "generated_at": "2026-11-30T13:19:53.620955+00:00",
+  "git_sha": "670c86a43b70a94305971d55ecb35420a3641e60",
   "crate_version": "0.2.10",
   "environment": {
     "python": "3.14.3",
@@ -18,11 +18,11 @@
       "test_rows": 12,
       "quantum_accuracy": 0.9166666666666666,
       "classical_rbf_accuracy": 0.9166666666666666,
-      "elapsed_ms": 14.354,
+      "elapsed_ms": 14.611,
       "provenance": {
         "experiment": "quantum-kernel-vs-rbf",
         "crate_version": "0.2.10",
-        "git_sha": "22729ae033822765fefe817d21f5065bef6e1a3f",
+        "git_sha": "670c86a43b70a94305971d55ecb35420a3641e60",
         "seed": 7,
         "shots": 0,
         "config": {
@@ -32,7 +32,7 @@
         },
         "alpha": 0.001,
         "records": 24,
-        "elapsed_micros": 44
+        "elapsed_micros": 25
       }
     },
     {
@@ -44,11 +44,11 @@
       "test_rows": 12,
       "quantum_accuracy": 0.5833333333333334,
       "classical_rbf_accuracy": 0.9166666666666666,
-      "elapsed_ms": 19667.991,
+      "elapsed_ms": 13563.884,
       "provenance": {
         "experiment": "quantum-kernel-vs-rbf",
         "crate_version": "0.2.10",
-        "git_sha": "22729ae033822765fefe817d21f5065bef6e1a3f",
+        "git_sha": "670c86a43b70a94305971d55ecb35420a3641e60",
         "seed": 7,
         "shots": 1024,
         "config": {
@@ -58,7 +58,7 @@
         },
         "alpha": 0.001,
         "records": 24,
-        "elapsed_micros": 59
+        "elapsed_micros": 26
       }
     },
     {
@@ -69,11 +69,11 @@
       "train_rows": 73,
       "quantum_rmse": 0.6970919703848574,
       "classical_lag_ridge_rmse": 0.06900343893421873,
-      "elapsed_ms": 4.352,
+      "elapsed_ms": 3.747,
       "provenance": {
         "experiment": "quantum-reservoir-vs-lag-ridge",
         "crate_version": "0.2.10",
-        "git_sha": "22729ae033822765fefe817d21f5065bef6e1a3f",
+        "git_sha": "670c86a43b70a94305971d55ecb35420a3641e60",
         "seed": 7,
         "shots": 0,
         "config": {
@@ -84,7 +84,34 @@
         },
         "alpha": 1e-06,
         "records": 73,
-        "elapsed_micros": 21
+        "elapsed_micros": 30
+      }
+    },
+    {
+      "name": "quantum-reservoir-narma10-vs-lag-ridge",
+      "dataset": "narma-10",
+      "seed": 7,
+      "shots": 0,
+      "train_rows": 124,
+      "quantum_rmse": 0.13436765174352375,
+      "classical_lag_ridge_rmse": 0.010452288232473798,
+      "elapsed_ms": 7.812,
+      "provenance": {
+        "experiment": "quantum-reservoir-narma10-vs-lag-ridge",
+        "crate_version": "0.2.10",
+        "git_sha": "670c86a43b70a94305971d55ecb35420a3641e60",
+        "seed": 7,
+        "shots": 0,
+        "config": {
+          "classical_baseline": "lag-ridge",
+          "input_scale": "0.2",
+          "layers": "2",
+          "qubits": "3",
+          "washout": "5"
+        },
+        "alpha": 1e-06,
+        "records": 124,
+        "elapsed_micros": 32
       }
     }
   ],

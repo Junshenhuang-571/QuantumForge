@@ -575,6 +575,49 @@ pub mod python_bindings {
                 .map_err(|error| PyErr::new::<pyo3::exceptions::PyValueError, _>(error.to_string()))
         }
 
+        #[allow(clippy::too_many_arguments)]
+        fn train_binary_classifier_qng(
+            &self,
+            data: Vec<(Vec<f64>, f64)>,
+            parameters: Vec<f64>,
+            qubits: usize,
+            observable: &str,
+            observable_qubit: usize,
+            learning_rate: f64,
+            epochs: usize,
+            batch_size: usize,
+            seed: u64,
+            regularization: f64,
+        ) -> PyResult<Vec<f64>> {
+            let target = match observable {
+                "x" | "X" => SingleQubitObservable::X,
+                "y" | "Y" => SingleQubitObservable::Y,
+                "z" | "Z" => SingleQubitObservable::Z,
+                other => {
+                    return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(format!(
+                        "unknown observable '{other}'; use 'x', 'y' or 'z'"
+                    )));
+                }
+            };
+            let config = QmlTrainingConfig {
+                learning_rate,
+                epochs,
+                batch_size,
+                seed,
+            };
+            self.inner
+                .train_binary_classifier_qng(
+                    &data,
+                    &parameters,
+                    qubits,
+                    target,
+                    observable_qubit,
+                    config,
+                    regularization,
+                )
+                .map_err(|error| PyErr::new::<pyo3::exceptions::PyValueError, _>(error.to_string()))
+        }
+
         fn expectation_z(
             &self,
             params: Vec<f64>,
@@ -1020,9 +1063,11 @@ pub mod python_bindings {
     }
 
     #[pyfunction]
+    #[pyo3(signature = (matrix, method, fix_diagonal=false))]
     fn stabilize_kernel_matrix_py(
         matrix: Vec<Vec<f64>>,
         method: &str,
+        fix_diagonal: bool,
     ) -> PyResult<(Vec<Vec<f64>>, f64)> {
         let mode = match method {
             "clip" | "Clip" => crate::qml::PsdMethod::Clip,
@@ -1033,7 +1078,8 @@ pub mod python_bindings {
                 )));
             }
         };
-        crate::qml::stabilize_kernel_matrix(&matrix, mode)
+        crate::qml::stabilize_kernel_matrix_with_diagonal(&matrix, mode, fix_diagonal)
+            .map(|(repaired, minimum, _)| (repaired, minimum))
             .map_err(|error| PyErr::new::<pyo3::exceptions::PyValueError, _>(error.to_string()))
     }
 

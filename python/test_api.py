@@ -467,6 +467,8 @@ def test_qml_advanced():
     repaired, minimum = qf.stabilize_kernel_matrix([[1.0, 2.0], [2.0, 1.0]], "clip")
     check("psd repair min eigenvalue", minimum < 0.0, minimum)
     check("psd repair value", abs(repaired[0][0] - 1.5) < 1e-8, repaired)
+    fixed, _ = qf.stabilize_kernel_matrix([[1.0, 2.0], [2.0, 1.0]], "clip", True)
+    check("psd unit diagonal", abs(fixed[0][0] - 1.0) < 1e-12, fixed)
     natural = qf.quantum_natural_gradient([[2.0, 0.0], [0.0, 0.5]], [1.0, 1.0], 0.0)
     check("qng first", abs(natural[0] - 0.5) < 1e-12, natural)
     check("qng second", abs(natural[1] - 2.0) < 1e-12, natural)
@@ -474,6 +476,16 @@ def test_qml_advanced():
     circuit.rotation("y", 0, 0)
     fisher = circuit.quantum_fisher([0.4], [], 1)
     check("qfim single ry", abs(fisher[0][0] - 1.0) < 1e-6, fisher)
+    qng_circuit = qf.ParameterizedCircuit.with_inputs(2, 1)
+    qng_circuit.encode_rotation("y", 0, 0)
+    qng_circuit.rotation("y", 0, 0)
+    qng_circuit.rotation("y", 1, 1)
+    qng_circuit.cnot(0, 1)
+    qng_data = [([0.1], 0.0), ([0.4], 0.0), ([0.7], 1.0), ([1.0], 1.0)]
+    qng_weights = qng_circuit.train_binary_classifier_qng(
+        qng_data, [0.2, -0.1], 2, "z", 0, 0.05, 2, 2, 7, 1e-6
+    )
+    check("qng training finite", len(qng_weights) == 2 and all(v == v for v in qng_weights))
     report = qf.ExperimentReport("probe", "sha")
     report.with_sampling(7, 64)
     report.with_records(3)

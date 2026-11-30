@@ -96,6 +96,71 @@ def series_data(seed):
     return rows, targets
 
 
+def narma_data(seed, length=140):
+    rng = random.Random(seed)
+    u = [0.2 * rng.random() for _ in range(length)]  # scaled to keep NARMA-10 bounded
+    y = [0.0] * length
+    for t in range(10, length - 1):
+        y[t + 1] = (
+            0.3 * y[t]
+            + 0.05 * y[t] * sum(y[t - 9 : t + 1])
+            + 1.5 * u[t - 9] * u[t]
+            + 0.1
+        )
+    rows = []
+    targets = []
+    classical = []
+    for t in range(10, length - 1):
+        rows.append([u[t], u[t - 1], u[t - 2]])
+        targets.append(y[t + 1])
+        classical.append([u[t], u[t - 1], u[t - 2], y[t]])
+    return rows, targets, classical
+
+
+def run_narma(seed):
+    rows, targets, classical_rows = narma_data(seed)
+    washout = 5
+    started = time.perf_counter()
+    reservoir = qf.QuantumReservoir(qubits=3, seed=seed, washout=washout, layers=2)
+    features = reservoir.run(rows)
+    fitted_targets = targets[washout:]
+    readout = qf.RidgeReadout.fit(features, fitted_targets, 1e-6)
+    quantum = rmse(readout.predict(features), fitted_targets)
+    elapsed_ms = (time.perf_counter() - started) * 1000.0
+
+    fitted_classical = classical_rows[washout:]
+    gram = [
+        [sum(a * b for a, b in zip(x, y)) for y in fitted_classical]
+        for x in fitted_classical
+    ]
+    coefficients = ridge_fit(gram, fitted_targets, 1e-6)
+    classical = rmse(
+        [
+            sum(c * sum(a * b for a, b in zip(x, y)) for c, y in zip(coefficients, fitted_classical))
+            for x in fitted_classical
+        ],
+        fitted_targets,
+    )
+    return {
+        "name": "quantum-reservoir-narma10-vs-lag-ridge",
+        "dataset": "narma-10",
+        "seed": seed,
+        "shots": 0,
+        "train_rows": len(features),
+        "quantum_rmse": quantum,
+        "classical_lag_ridge_rmse": classical,
+        "elapsed_ms": round(elapsed_ms, 3),
+        "provenance": provenance(
+            "quantum-reservoir-narma10-vs-lag-ridge",
+            seed,
+            0,
+            1e-6,
+            len(features),
+            {"qubits": "3", "washout": str(washout), "layers": "2", "input_scale": "0.2", "classical_baseline": "lag-ridge"},
+        ),
+    }
+
+
 def provenance(name, seed, shots, alpha, records, config):
     report = qf.ExperimentReport(name, git_sha())
     report.with_sampling(seed, shots)
@@ -216,6 +281,10 @@ def main():
         experiments.append(run_reservoir(args.seed))
     except Exception as error:
         failures.append({"experiment": "reservoir", "error": str(error)})
+    try:
+        experiments.append(run_narma(args.seed))
+    except Exception as error:
+        failures.append({"experiment": "narma10", "error": str(error)})
 
     artifact = {
         "schema_version": 1,
