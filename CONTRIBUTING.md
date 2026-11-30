@@ -13,6 +13,21 @@ cargo test
 
 For a guided first-run walkthrough, see [docs/getting-started.md](docs/getting-started.md).
 
+New contributors should start with [`docs/good-first-issues.md`](docs/good-first-issues.md).
+Comment on the issue you choose so two people do not do the same work. The
+[QC-Devs integration proposal](docs/qcdevs-integration-proposal.md) describes
+the ecosystem project we most want outside help with.
+
+## Honest verification rules
+
+- Do not claim a result without a command that reproduces it.
+- Record negative results in the artifact or CHANGELOG; do not delete them.
+- Public items need doc comments because the crate uses `#![deny(missing_docs)]`.
+- A new public module must be referenced by a test or example; the
+  `module-coverage` CI job enforces this.
+- Keep claims bounded: this is a classical simulator, not a hardware backend
+  or a general AI framework.
+
 ## Local workflow
 
 ```bash

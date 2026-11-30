@@ -10,6 +10,14 @@
   sampling; `tests/qml.rs` checks the sampled kernel against the exact one.
 
 ### Added
+- **Distribution and contributor surface.** `INSTALL.md` documents the wheel,
+  source distribution, crate versions and verification commands; a 0.2.10 sdist
+  was built and placed in `dist/`. `README.md` now states a single three-month
+  focus and links the [roadmap](docs/roadmap.md). `CONTRIBUTING.md` points to
+  six drafted [good first issues](docs/good-first-issues.md), and the
+  [QC-Devs integration proposal](docs/qcdevs-integration-proposal.md) gives the
+  project a named ecosystem target. These are funding/adoption artifacts, not
+  new simulation claims.
 - **QML benchmark artifact and provenance (`docs/artifacts/qml-benchmark.json`).**
   `tools/benchmark_qml.py` compares the angle kernel against RBF ridge and the
   quantum reservoir against lag-feature ridge on two deterministic synthetic
