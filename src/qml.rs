@@ -10,7 +10,8 @@
 //! A quantum kernel is not automatically better than a classical one. Report
 //! the feature map, qubits, shots, seed and regularization with every result.
 
-use crate::{Circuit, CircuitOp, Gate, StateVector};
+use crate::quantum::{HilbertSpace, Operator};
+use crate::{Circuit, CircuitOp, Complex64, Gate, ParameterizedCircuit, StateVector};
 use std::error::Error;
 use std::fmt;
 
@@ -407,4 +408,194 @@ impl KernelRidgeModel {
             .map(|score| if score >= 0.0 { 1 } else { -1 })
             .collect())
     }
+}
+
+/// How a sampled kernel matrix is repaired before fitting.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PsdMethod {
+    /// Symmetrize, then clip negative eigenvalues to zero. This is the
+    /// closest PSD matrix in any unitarily invariant norm, as implemented by
+    /// PennyLane's `threshold_matrix`.
+    Clip,
+    /// Symmetrize, then add `-min_eigenvalue + 1e-12` to the diagonal.
+    Shift,
+}
+
+fn symmetrize(matrix: &[Vec<f64>]) -> Result<Vec<Vec<f64>>, QmlError> {
+    let n = matrix.len();
+    if n == 0 || matrix.iter().any(|row| row.len() != n) {
+        return Err(QmlError::ShapeMismatch(
+            "kernel must be a non-empty square matrix".to_owned(),
+        ));
+    }
+    Ok((0..n)
+        .map(|i| {
+            (0..n)
+                .map(|j| (matrix[i][j] + matrix[j][i]) / 2.0)
+                .collect()
+        })
+        .collect())
+}
+
+/// Repairs a sampled kernel matrix and reports its smallest eigenvalue.
+///
+/// The returned matrix is symmetric and PSD up to numerical tolerance. Its
+/// diagonal is not forced back to one: use the original diagonal if that
+/// invariant matters more than the PSD projection.
+pub fn stabilize_kernel_matrix(
+    matrix: &[Vec<f64>],
+    method: PsdMethod,
+) -> Result<(Vec<Vec<f64>>, f64), QmlError> {
+    let symmetric = symmetrize(matrix)?;
+    let n = symmetric.len();
+    let space = HilbertSpace::new(vec![n]).map_err(|e| QmlError::Simulation(e.to_string()))?;
+    let entries = symmetric
+        .iter()
+        .flat_map(|row| row.iter().map(|&value| Complex64::new(value, 0.0)))
+        .collect();
+    let operator = Operator::new(space.clone(), space, entries)
+        .map_err(|e| QmlError::Simulation(e.to_string()))?;
+    let system = operator
+        .hermitian_eigensystem(1e-10, 1000)
+        .map_err(|e| QmlError::Simulation(e.to_string()))?;
+    let eigenvalues = system.eigenvalues().to_vec();
+    let minimum = eigenvalues.first().copied().unwrap_or(0.0);
+    if minimum >= 0.0 && method == PsdMethod::Clip {
+        return Ok((symmetric, minimum));
+    }
+    let repaired = match method {
+        PsdMethod::Clip => {
+            let vectors = system.eigenvectors().entries();
+            let clipped: Vec<f64> = eigenvalues
+                .iter()
+                .map(|&value| if value > 0.0 { value } else { 0.0 })
+                .collect();
+            (0..n)
+                .map(|i| {
+                    (0..n)
+                        .map(|j| {
+                            (0..n)
+                                .map(|k| vectors[i * n + k].re * clipped[k] * vectors[j * n + k].re)
+                                .sum()
+                        })
+                        .collect()
+                })
+                .collect()
+        }
+        PsdMethod::Shift => {
+            let shift = (-minimum).max(0.0) + 1e-12;
+            (0..n)
+                .map(|i| {
+                    (0..n)
+                        .map(|j| symmetric[i][j] + if i == j { shift } else { 0.0 })
+                        .collect()
+                })
+                .collect()
+        }
+    };
+    Ok((repaired, minimum))
+}
+
+fn inner(left: &[Complex64], right: &[Complex64]) -> Complex64 {
+    left.iter()
+        .zip(right.iter())
+        .map(|(a, b)| a.conj() * *b)
+        .fold(Complex64::ZERO, |sum, value| sum + value)
+}
+
+fn state_derivative(
+    circuit: &ParameterizedCircuit,
+    parameters: &[f64],
+    inputs: &[f64],
+    qubits: usize,
+    index: usize,
+) -> Result<Vec<Complex64>, QmlError> {
+    let delta = 1e-4f64;
+    let mut plus = parameters.to_vec();
+    let mut minus = parameters.to_vec();
+    plus[index] += delta;
+    minus[index] -= delta;
+    let forward = circuit
+        .run_with_inputs(inputs, &plus, qubits)
+        .map_err(|e| QmlError::Simulation(e.to_string()))?;
+    let backward = circuit
+        .run_with_inputs(inputs, &minus, qubits)
+        .map_err(|e| QmlError::Simulation(e.to_string()))?;
+    Ok(forward
+        .amplitudes()
+        .iter()
+        .zip(backward.amplitudes().iter())
+        .map(|(a, b)| (*a - *b) / (2.0 * delta))
+        .collect())
+}
+
+/// Pure-state quantum Fisher information matrix via finite differences.
+///
+/// `F_ij = 4 Re(<d_i|d_j> - <d_i|psi><psi|d_j>)`, matching PennyLane's QFIM
+/// convention. The caller supplies the parameterised circuit, its parameters,
+/// optional encoded inputs and the qubit count.
+pub fn quantum_fisher_matrix(
+    circuit: &ParameterizedCircuit,
+    parameters: &[f64],
+    inputs: &[f64],
+    qubits: usize,
+) -> Result<Vec<Vec<f64>>, QmlError> {
+    let count = parameters.len();
+    if count != circuit.parameter_count() {
+        return Err(QmlError::ShapeMismatch(format!(
+            "expected {} parameters, got {count}",
+            circuit.parameter_count()
+        )));
+    }
+    let state = circuit
+        .run_with_inputs(inputs, parameters, qubits)
+        .map_err(|e| QmlError::Simulation(e.to_string()))?;
+    let ket = state.amplitudes();
+    let derivatives = (0..count)
+        .map(|index| state_derivative(circuit, parameters, inputs, qubits, index))
+        .collect::<Result<Vec<_>, _>>()?;
+    let overlaps = derivatives
+        .iter()
+        .map(|derivative| inner(derivative, ket))
+        .collect::<Vec<_>>();
+    Ok((0..count)
+        .map(|i| {
+            (0..count)
+                .map(|j| {
+                    let projector = overlaps[i].conj() * overlaps[j];
+                    4.0f64 * (inner(&derivatives[i], &derivatives[j]) - projector).re
+                })
+                .collect()
+        })
+        .collect())
+}
+
+/// Solves `(F + regularization I) natural = gradient`.
+pub fn quantum_natural_gradient(
+    fisher: &[Vec<f64>],
+    gradient: &[f64],
+    regularization: f64,
+) -> Result<Vec<f64>, QmlError> {
+    let count = gradient.len();
+    if fisher.len() != count || fisher.iter().any(|row| row.len() != count) {
+        return Err(QmlError::ShapeMismatch(
+            "QFIM must be square and match the gradient length".to_owned(),
+        ));
+    }
+    if !regularization.is_finite() || regularization < 0.0 {
+        return Err(QmlError::InvalidDataset(
+            "QNG regularization must be finite and non-negative".to_owned(),
+        ));
+    }
+    let matrix = fisher
+        .iter()
+        .enumerate()
+        .map(|(i, row)| {
+            row.iter()
+                .enumerate()
+                .map(|(j, &value)| value + if i == j { regularization } else { 0.0 })
+                .collect()
+        })
+        .collect::<Vec<Vec<f64>>>();
+    solve(&matrix, gradient)
 }

@@ -434,6 +434,7 @@ pub mod collisional;
 #[cfg(feature = "cuda")]
 pub mod cuda;
 pub mod dissipative;
+pub mod experiment;
 #[cfg(feature = "llvm")]
 pub mod llvm_backend;
 pub mod mbqc;

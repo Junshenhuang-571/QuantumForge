@@ -1,0 +1,92 @@
+{
+  "schema_version": 1,
+  "generated_at": "2026-11-30T03:26:05.182747+00:00",
+  "git_sha": "22729ae033822765fefe817d21f5065bef6e1a3f",
+  "crate_version": "0.2.10",
+  "environment": {
+    "python": "3.14.3",
+    "platform": "Windows-11-10.0.26200-SP0"
+  },
+  "caveat": "Synthetic data. Lower error is not evidence of quantum advantage.",
+  "experiments": [
+    {
+      "name": "quantum-kernel-vs-rbf",
+      "dataset": "synthetic-quadrant-classification",
+      "seed": 7,
+      "shots": 0,
+      "train_rows": 24,
+      "test_rows": 12,
+      "quantum_accuracy": 0.9166666666666666,
+      "classical_rbf_accuracy": 0.9166666666666666,
+      "elapsed_ms": 14.354,
+      "provenance": {
+        "experiment": "quantum-kernel-vs-rbf",
+        "crate_version": "0.2.10",
+        "git_sha": "22729ae033822765fefe817d21f5065bef6e1a3f",
+        "seed": 7,
+        "shots": 0,
+        "config": {
+          "classical_baseline": "rbf-ridge",
+          "feature_map": "angle",
+          "gamma": "0.5"
+        },
+        "alpha": 0.001,
+        "records": 24,
+        "elapsed_micros": 44
+      }
+    },
+    {
+      "name": "quantum-kernel-vs-rbf",
+      "dataset": "synthetic-quadrant-classification",
+      "seed": 7,
+      "shots": 1024,
+      "train_rows": 24,
+      "test_rows": 12,
+      "quantum_accuracy": 0.5833333333333334,
+      "classical_rbf_accuracy": 0.9166666666666666,
+      "elapsed_ms": 19667.991,
+      "provenance": {
+        "experiment": "quantum-kernel-vs-rbf",
+        "crate_version": "0.2.10",
+        "git_sha": "22729ae033822765fefe817d21f5065bef6e1a3f",
+        "seed": 7,
+        "shots": 1024,
+        "config": {
+          "classical_baseline": "rbf-ridge",
+          "feature_map": "angle",
+          "gamma": "0.5"
+        },
+        "alpha": 0.001,
+        "records": 24,
+        "elapsed_micros": 59
+      }
+    },
+    {
+      "name": "quantum-reservoir-vs-lag-ridge",
+      "dataset": "synthetic-sine-next-step",
+      "seed": 7,
+      "shots": 0,
+      "train_rows": 73,
+      "quantum_rmse": 0.6970919703848574,
+      "classical_lag_ridge_rmse": 0.06900343893421873,
+      "elapsed_ms": 4.352,
+      "provenance": {
+        "experiment": "quantum-reservoir-vs-lag-ridge",
+        "crate_version": "0.2.10",
+        "git_sha": "22729ae033822765fefe817d21f5065bef6e1a3f",
+        "seed": 7,
+        "shots": 0,
+        "config": {
+          "classical_baseline": "lag-ridge",
+          "layers": "2",
+          "qubits": "2",
+          "washout": "5"
+        },
+        "alpha": 1e-06,
+        "records": 73,
+        "elapsed_micros": 21
+      }
+    }
+  ],
+  "failures": []
+}

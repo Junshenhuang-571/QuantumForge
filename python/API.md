@@ -360,8 +360,13 @@ Constructors: `repetition_code_bitflip(n)`, `repetition_code_phaseflip(n)`,
 | `quantum_kernel_matrix_py(rows, feature_map, shots, seed)` | `list[list[float]]` |
 | `kernel_target_alignment_py(matrix, labels)` | `float` in `[-1, 1]` |
 | `kernel_ridge_fit_py(matrix, labels, regularization)` | `KernelRidgeModel` |
+| `stabilize_kernel_matrix_py(matrix, method)` | `(matrix, min_eigenvalue)`; method `clip` or `shift` |
+| `quantum_natural_gradient_py(fisher, gradient, regularization)` | `list[float]` |
+| `ExperimentReport(experiment, git_sha)` | provenance object |
 | `quantum_reservoir_features_py(inputs, qubits, seed, washout, layers, quadratic_features)` | `list[list[float]]` |
 | `QuantumReservoir(qubits, seed, washout, layers, quadratic_features)` | seeded reservoir |
+| `ParameterizedCircuit.quantum_fisher(params, inputs, qubits)` | full pure-state QFIM |
+| `ParameterizedCircuit.train_binary_classifier(...)` | trained parameters |
 | `RidgeReadout.fit(features, targets, alpha)` | `RidgeReadout` |
 | `qpe_circuit_py(unitary, precision_qubits)` | `Circuit` for phase estimation |
 | `sto3g_integrals_py(elements, positions)` | `ElectronIntegrals` (STO-3G on H/He) |
@@ -650,3 +655,25 @@ print(readout.predict(features))
 
 `quantum_reservoir_features` is a one-shot convenience wrapper. The design
 comparison is in `docs/research/qrc-design.md`.
+
+
+## PSD repair, QNG and provenance
+
+`stabilize_kernel_matrix` symmetrises a sampled kernel and either clips negative
+eigenvalues (`clip`) or shifts the diagonal (`shift`). It returns the repaired
+matrix and the original minimum eigenvalue, so no repair is silent.
+
+```python
+repaired, minimum = qf.stabilize_kernel_matrix(K, "clip")
+fisher = circuit.quantum_fisher(params, [], qubits)
+natural = qf.quantum_natural_gradient(fisher, gradient, 1e-6)
+report = qf.ExperimentReport("my-experiment", "git-sha")
+report.with_sampling(42, 1024)
+report.finish()
+print(report.to_json())
+```
+
+`ParameterizedCircuit.train_binary_classifier(data, params, qubits,
+observable, observable_qubit, learning_rate, epochs, batch_size, seed)` exposes
+the existing Adam/parameter-shift classifier. See
+`docs/research/qml-advanced-design.md` and `docs/qml-benchmark.md`.

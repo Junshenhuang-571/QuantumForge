@@ -12,8 +12,8 @@ pub mod python_bindings {
     //! Python surface tracks the documented Rust one.
 
     use crate::{
-        Circuit, DensityMatrix, Gate, ParameterizedCircuit, RotationAxis, ShotResult,
-        SingleQubitObservable, StateVector,
+        Circuit, DensityMatrix, Gate, ParameterizedCircuit, QmlTrainingConfig, RotationAxis,
+        ShotResult, SingleQubitObservable, StateVector,
         algorithms_templates::{
             EntanglementPattern, Grover, HEABuilder, QAOAAnsatzBuilder, QAOABuilder,
         },
@@ -524,6 +524,57 @@ pub mod python_bindings {
             self.inner.input_count()
         }
 
+        fn quantum_fisher(
+            &self,
+            parameters: Vec<f64>,
+            inputs: Vec<f64>,
+            qubits: usize,
+        ) -> PyResult<Vec<Vec<f64>>> {
+            crate::qml::quantum_fisher_matrix(&self.inner, &parameters, &inputs, qubits)
+                .map_err(|error| PyErr::new::<pyo3::exceptions::PyValueError, _>(error.to_string()))
+        }
+
+        #[allow(clippy::too_many_arguments)]
+        fn train_binary_classifier(
+            &self,
+            data: Vec<(Vec<f64>, f64)>,
+            parameters: Vec<f64>,
+            qubits: usize,
+            observable: &str,
+            observable_qubit: usize,
+            learning_rate: f64,
+            epochs: usize,
+            batch_size: usize,
+            seed: u64,
+        ) -> PyResult<Vec<f64>> {
+            let target = match observable {
+                "x" | "X" => SingleQubitObservable::X,
+                "y" | "Y" => SingleQubitObservable::Y,
+                "z" | "Z" => SingleQubitObservable::Z,
+                other => {
+                    return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(format!(
+                        "unknown observable '{other}'; use 'x', 'y' or 'z'"
+                    )));
+                }
+            };
+            let config = QmlTrainingConfig {
+                learning_rate,
+                epochs,
+                batch_size,
+                seed,
+            };
+            self.inner
+                .train_binary_classifier_adam(
+                    &data,
+                    &parameters,
+                    qubits,
+                    target,
+                    observable_qubit,
+                    config,
+                )
+                .map_err(|error| PyErr::new::<pyo3::exceptions::PyValueError, _>(error.to_string()))
+        }
+
         fn expectation_z(
             &self,
             params: Vec<f64>,
@@ -965,6 +1016,81 @@ pub mod python_bindings {
     fn qft_circuit_py(num_qubits: usize) -> PyCircuit {
         PyCircuit {
             inner: crate::algorithms::qft_circuit(num_qubits),
+        }
+    }
+
+    #[pyfunction]
+    fn stabilize_kernel_matrix_py(
+        matrix: Vec<Vec<f64>>,
+        method: &str,
+    ) -> PyResult<(Vec<Vec<f64>>, f64)> {
+        let mode = match method {
+            "clip" | "Clip" => crate::qml::PsdMethod::Clip,
+            "shift" | "Shift" => crate::qml::PsdMethod::Shift,
+            other => {
+                return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(format!(
+                    "unknown PSD method '{other}'; use 'clip' or 'shift'"
+                )));
+            }
+        };
+        crate::qml::stabilize_kernel_matrix(&matrix, mode)
+            .map_err(|error| PyErr::new::<pyo3::exceptions::PyValueError, _>(error.to_string()))
+    }
+
+    #[pyfunction]
+    fn quantum_natural_gradient_py(
+        fisher: Vec<Vec<f64>>,
+        gradient: Vec<f64>,
+        regularization: f64,
+    ) -> PyResult<Vec<f64>> {
+        crate::qml::quantum_natural_gradient(&fisher, &gradient, regularization)
+            .map_err(|error| PyErr::new::<pyo3::exceptions::PyValueError, _>(error.to_string()))
+    }
+
+    /// Python wrapper for experiment provenance metadata.
+    #[pyclass]
+    struct PyExperimentReport {
+        inner: crate::experiment::ExperimentReport,
+    }
+
+    #[pymethods]
+    impl PyExperimentReport {
+        #[new]
+        fn new(experiment: String, git_sha: String) -> Self {
+            Self {
+                inner: crate::experiment::ExperimentReport::new(&experiment, &git_sha),
+            }
+        }
+
+        fn with_config(&mut self, key: String, value: String) {
+            self.inner = self.inner.clone().with_config(&key, &value);
+        }
+
+        fn with_sampling(&mut self, seed: u64, shots: usize) {
+            self.inner = self.inner.clone().with_sampling(seed, shots);
+        }
+
+        fn with_alpha(&mut self, alpha: f64) {
+            self.inner = self.inner.clone().with_alpha(alpha);
+        }
+
+        fn with_records(&mut self, records: usize) {
+            self.inner = self.inner.clone().with_records(records);
+        }
+
+        fn finish(&mut self) {
+            self.inner = self.inner.clone().finish();
+        }
+
+        fn to_json(&self) -> PyResult<String> {
+            self.inner
+                .to_json()
+                .map_err(|error| PyErr::new::<pyo3::exceptions::PyValueError, _>(error.to_string()))
+        }
+
+        #[getter]
+        fn crate_version(&self) -> &str {
+            &self.inner.crate_version
         }
     }
 
@@ -2916,6 +3042,9 @@ pub mod python_bindings {
         m.add_function(wrap_pyfunction!(kernel_target_alignment_py, m)?)?;
         m.add_function(wrap_pyfunction!(kernel_ridge_fit_py, m)?)?;
         m.add_class::<PyKernelRidgeModel>()?;
+        m.add_function(wrap_pyfunction!(stabilize_kernel_matrix_py, m)?)?;
+        m.add_function(wrap_pyfunction!(quantum_natural_gradient_py, m)?)?;
+        m.add_class::<PyExperimentReport>()?;
         m.add_class::<PyQuantumReservoir>()?;
         m.add_class::<PyRidgeReadout>()?;
         m.add_function(wrap_pyfunction!(quantum_reservoir_features_py, m)?)?;

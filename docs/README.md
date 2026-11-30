@@ -23,6 +23,7 @@ Start here. Everything is either rendered from the source (rustdoc, on
 | understand the QFT/QPE conventions and verification | [QFT and phase estimation](wiki/QFT-and-QPE.md) |
 | run a reproducible quantum-kernel experiment | [Quantum kernel learning](wiki/Quantum-Kernels.md) and the [design comparison](research/qml-kernel-design.md) |
 | turn a time series into fixed quantum features | [Quantum reservoir computing](wiki/Quantum-Reservoir.md) and the [design comparison](research/qrc-design.md) |
+| reproduce a QML comparison against classical baselines | [QML benchmark](qml-benchmark.md) and the [advanced design note](research/qml-advanced-design.md) |
 | read the primary-source research behind PDE and chemistry feasibility | [Research notes](research/) |
 | cut a release | [Release checklist](releasing.md) |
 
@@ -41,6 +42,7 @@ Start here. Everything is either rendered from the source (rustdoc, on
 - [QFT and phase estimation](wiki/QFT-and-QPE.md) — qubit ordering, the verified DFT convention, controlled-gate decompositions, and QPE peak tables
 - [Quantum kernel learning](wiki/Quantum-Kernels.md) — angle/ZZ feature maps, exact and seeded sampled fidelity, kernel-target alignment, ridge head
 - [Quantum reservoir computing](wiki/Quantum-Reservoir.md) — fixed seeded dynamics, washout, local/pair features and ridge readout
+- [QML benchmark](qml-benchmark.md) — measured exact/sampled kernel and reservoir results against classical baselines
 - [Research notes](research/) — cited primary-source surveys on quantum linear algebra, variational PDE solvers, nonlinear/hardware feasibility, automatic simulator selection, and optimizer benchmark design
 - [Contributing](wiki/Contributing.md) · [CONTRIBUTING.md](../../CONTRIBUTING.md)
 

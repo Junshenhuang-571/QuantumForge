@@ -10,6 +10,19 @@
   sampling; `tests/qml.rs` checks the sampled kernel against the exact one.
 
 ### Added
+- **QML benchmark artifact and provenance (`docs/artifacts/qml-benchmark.json`).**
+  `tools/benchmark_qml.py` compares the angle kernel against RBF ridge and the
+  quantum reservoir against lag-feature ridge on two deterministic synthetic
+  datasets. It records git SHA, seed, shots, alpha, elapsed time and a failures
+  array; the measured results include negative ones and are listed in
+  `docs/qml-benchmark.md`. `ExperimentReport` carries the same metadata in Rust
+  and Python.
+- **PSD repair, QNG and classifier bindings.** `stabilize_kernel_matrix` offers
+  eigenvalue clipping and diagonal shifting; `quantum_fisher_matrix` and
+  `quantum_natural_gradient` use the full pure-state QFIM; Python gains those
+  functions plus `ParameterizedCircuit.quantum_fisher` and
+  `train_binary_classifier`. The GitHub/primary-source comparison is in
+  `docs/research/qml-advanced-design.md`.
 - **Quantum reservoir computing layer (`src/qrc.rs`, 5 tests).** `QuantumReservoir`
   applies fixed seeded dynamics — Hadamards, input `Rx`, local `Rz` and nearest-neighbour
   CZ layers — to a retained state, discards a configured washout and returns local

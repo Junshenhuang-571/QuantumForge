@@ -454,6 +454,25 @@ def test_quantum_reservoir():
     check("ridge readout finite", all(abs(value) < 1e6 for value in predicted))
 
 
+def test_qml_advanced():
+    repaired, minimum = qf.stabilize_kernel_matrix([[1.0, 2.0], [2.0, 1.0]], "clip")
+    check("psd repair min eigenvalue", minimum < 0.0, minimum)
+    check("psd repair value", abs(repaired[0][0] - 1.5) < 1e-8, repaired)
+    natural = qf.quantum_natural_gradient([[2.0, 0.0], [0.0, 0.5]], [1.0, 1.0], 0.0)
+    check("qng first", abs(natural[0] - 0.5) < 1e-12, natural)
+    check("qng second", abs(natural[1] - 2.0) < 1e-12, natural)
+    circuit = qf.ParameterizedCircuit(1)
+    circuit.rotation("y", 0, 0)
+    fisher = circuit.quantum_fisher([0.4], [], 1)
+    check("qfim single ry", abs(fisher[0][0] - 1.0) < 1e-6, fisher)
+    report = qf.ExperimentReport("probe", "sha")
+    report.with_sampling(7, 64)
+    report.with_records(3)
+    report.finish()
+    payload = report.to_json()
+    check("provenance json", '"seed":7' in payload and '"shots":64' in payload, payload)
+
+
 def main():
     test_rational()
     test_exact_complex()
@@ -469,6 +488,7 @@ def main():
     test_chemistry_and_qpe()
     test_quantum_kernels()
     test_quantum_reservoir()
+    test_qml_advanced()
     if failures:
         print(f"\n{len(failures)} FAILED: {failures}")
         return 1
