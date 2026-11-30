@@ -372,6 +372,7 @@ Constructors: `repetition_code_bitflip(n)`, `repetition_code_phaseflip(n)`,
 | `RidgeReadout.fit(features, targets, alpha)` | `RidgeReadout` |
 | `qpe_circuit_py(unitary, precision_qubits)` | `Circuit` for phase estimation |
 | `sto3g_integrals_py(elements, positions)` | `ElectronIntegrals` (STO-3G on H/He) |
+| `electron_integrals_from_arrays(overlap, kinetic, nuclear, repulsion, nuclear_repulsion)` | `ElectronIntegrals` from an external provider |
 | `molecular_hamiltonian_py(integrals, mapping)` | `PauliSum`; mapping is `jordan-wigner` |
 | `run_adapt_vqe_py(hamiltonian, reference, qubits, gradient_threshold, max_operators, learning_rate, optimisation_steps)` | `AdaptVqeResult` |
 | `hhl_2x2_py(a00, a01, a10, a11, b0, b1)` | `Circuit` for the 2x2 HHL algorithm |
@@ -609,7 +610,10 @@ gate name. All raise `ValueError` on malformed input.
 (a `ParameterizedCircuit`), `operators`, `parameters`, `energy` and
 `gradients`. The chemistry slice is bounded to STO-3G on hydrogen and helium;
 there are no effective core potentials, relativistic corrections or
-first-principles iron. See [quantum chemistry](../docs/wiki/Quantum-Chemistry.md)
+first-principles iron. `electron_integrals_from_arrays` is the dependency-free
+adapter for externally computed integrals: it validates shapes, finite values
+and one-/two-electron symmetries, then feeds the same Hamiltonian builder.
+ See [quantum chemistry](../docs/wiki/Quantum-Chemistry.md)
 and [QFT/QPE](../docs/wiki/QFT-and-QPE.md) for scope and conventions.
 
 

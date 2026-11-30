@@ -22,6 +22,15 @@ python examples/python/quantum_reservoir_tutorial.py
 Runs a seeded fixed reservoir, discards washout steps, fits a ridge readout and
 prints the training RMSE. See [Quantum Reservoir](wiki/Quantum-Reservoir.md).
 
+## External integral adapter
+
+```
+python examples/python/integral_adapter_tutorial.py
+```
+
+Round-trips integral arrays through `electron_integrals_from_arrays` and the
+Hamiltonian builder. See the [QC-Devs proposal](qcdevs-integration-proposal.md).
+
 ## Optimizer QASM round-trip
 
 ```

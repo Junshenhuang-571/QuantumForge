@@ -18,6 +18,16 @@ QuantumForge already accepts one- and two-electron integrals through
 STO-3G slice. The integration seam is therefore real, not rhetorical: an
 external integral provider can feed the same `ElectronIntegrals` structure.
 
+## Implementation status
+
+The dependency-free seam is implemented: `ElectronIntegrals::from_arrays`
+validates externally computed overlap, kinetic, nuclear-attraction and
+electron-repulsion arrays, then feeds the same Jordan–Wigner Hamiltonian builder
+as the built-in STO-3G path. Python exposes
+`electron_integrals_from_arrays`. What remains is the library-specific adapter
+that calls GBasis/ModelHamiltonian and maps their spin-orbital ordering — issue
+[#7](https://github.com/Junshenhuang-571/QuantumForge/issues/7).
+
 ## Proposed three-month project
 
 Title: "Connect QC-Devs integral providers to the QuantumForge Hamiltonian builder"

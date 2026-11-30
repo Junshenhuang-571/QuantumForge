@@ -5,7 +5,7 @@
 //! teaching notebook referenced in docs/quantum-chemistry-spec.md, and the
 //! remaining checks are physical identities an integral engine must satisfy.
 
-use quantumforge::chemistry::{Atom, Element, sto3g_integrals};
+use quantumforge::chemistry::{Atom, ElectronIntegrals, Element, sto3g_integrals};
 
 fn h2() -> Vec<Atom> {
     vec![
@@ -79,4 +79,61 @@ fn nuclear_repulsion_is_the_geometric_distance() {
     let integrals = sto3g_integrals(&h2()).expect("H2 integrals");
     // E_nuc = Z_a Z_b / R = 1 / 1.4 hartree for two protons.
     assert!((integrals.nuclear_repulsion - 1.0 / 1.4).abs() < 1e-12);
+}
+
+#[test]
+fn external_arrays_round_trip_h2_integrals() {
+    let original = sto3g_integrals(&h2()).expect("H2 integrals");
+    let imported = ElectronIntegrals::from_arrays(
+        original.overlap.clone(),
+        original.kinetic.clone(),
+        original.nuclear.clone(),
+        original.repulsion.clone(),
+        original.nuclear_repulsion,
+    )
+    .expect("valid external arrays");
+    assert_eq!(imported, original);
+}
+
+#[test]
+fn external_arrays_reject_bad_shapes_and_symmetry() {
+    let original = sto3g_integrals(&h2()).expect("H2 integrals");
+    let mut asymmetric = original.overlap.clone();
+    asymmetric[0][1] += 0.1;
+    assert!(
+        ElectronIntegrals::from_arrays(
+            asymmetric,
+            original.kinetic.clone(),
+            original.nuclear.clone(),
+            original.repulsion.clone(),
+            original.nuclear_repulsion,
+        )
+        .is_err()
+    );
+
+    let mut wrong_width = original.overlap.clone();
+    wrong_width[0].pop();
+    assert!(
+        ElectronIntegrals::from_arrays(
+            wrong_width,
+            original.kinetic.clone(),
+            original.nuclear.clone(),
+            original.repulsion.clone(),
+            original.nuclear_repulsion,
+        )
+        .is_err()
+    );
+
+    let mut non_finite = original.nuclear.clone();
+    non_finite[0][0] = f64::NAN;
+    assert!(
+        ElectronIntegrals::from_arrays(
+            original.overlap.clone(),
+            original.kinetic.clone(),
+            non_finite,
+            original.repulsion.clone(),
+            original.nuclear_repulsion,
+        )
+        .is_err()
+    );
 }

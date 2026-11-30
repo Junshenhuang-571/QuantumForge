@@ -61,6 +61,15 @@ assert!(result.operators.is_empty()); // |11> is already the exact state here
 - The mapping uses chemists' `(pq|rs)` integrals and the operator ordering
   `a†_p a†_q a_s a_r`. Spin deltas are `σ_p = σ_r` and `σ_q = σ_s`.
 
+## External integral providers
+
+`ElectronIntegrals::from_arrays` accepts overlap, kinetic, nuclear-attraction
+and electron-repulsion arrays from an external provider, checks shapes,
+finiteness and one-/two-electron symmetries, and feeds the same Hamiltonian
+builder. Python exposes `electron_integrals_from_arrays`. See the
+[QC-Devs integration proposal](../qcdevs-integration-proposal.md) for the
+bounded adapter target.
+
 ## How it is verified
 
 - `tests/chemistry_integrals.rs` checks the H2 overlap against an independent

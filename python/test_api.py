@@ -419,6 +419,12 @@ def test_chemistry_and_qpe():
     exact = 2.0 * h_core + integrals.repulsion[0][0][0][0]
     check("adapt-vqe energy", abs(result.energy - exact) < 1e-8, result.energy)
     check("adapt-vqe operators", result.operators == [])
+    imported = qf.electron_integrals_from_arrays(
+        integrals.overlap, integrals.kinetic, integrals.nuclear,
+        integrals.repulsion, integrals.nuclear_repulsion
+    )
+    check("imported overlap", imported.overlap == integrals.overlap)
+    check("imported repulsion", imported.repulsion == integrals.repulsion)
 
 
 def test_quantum_kernels():

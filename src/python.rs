@@ -1466,6 +1466,26 @@ pub mod python_bindings {
     }
 
     #[pyfunction]
+    #[allow(clippy::too_many_arguments)]
+    fn electron_integrals_from_arrays_py(
+        overlap: Vec<Vec<f64>>,
+        kinetic: Vec<Vec<f64>>,
+        nuclear: Vec<Vec<f64>>,
+        repulsion: Vec<Vec<Vec<Vec<f64>>>>,
+        nuclear_repulsion: f64,
+    ) -> PyResult<PyElectronIntegrals> {
+        crate::chemistry::ElectronIntegrals::from_arrays(
+            overlap,
+            kinetic,
+            nuclear,
+            repulsion,
+            nuclear_repulsion,
+        )
+        .map(|inner| PyElectronIntegrals { inner })
+        .map_err(|error| PyErr::new::<pyo3::exceptions::PyValueError, _>(error.to_string()))
+    }
+
+    #[pyfunction]
     fn sto3g_integrals_py(
         elements: Vec<String>,
         positions: Vec<Vec<f64>>,
@@ -3146,6 +3166,7 @@ pub mod python_bindings {
         m.add_function(wrap_pyfunction!(quantum_reservoir_features_py, m)?)?;
         m.add_function(wrap_pyfunction!(qpe_circuit_py, m)?)?;
         m.add_function(wrap_pyfunction!(sto3g_integrals_py, m)?)?;
+        m.add_function(wrap_pyfunction!(electron_integrals_from_arrays_py, m)?)?;
         m.add_function(wrap_pyfunction!(molecular_hamiltonian_py, m)?)?;
         m.add_function(wrap_pyfunction!(run_adapt_vqe_py, m)?)?;
         m.add_function(wrap_pyfunction!(hhl_2x2_py, m)?)?;

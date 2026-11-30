@@ -44,6 +44,8 @@ pub enum ChemistryError {
     IntegralConversion,
     /// The ADAPT-VQE loop could not construct or optimise an ansatz.
     AdaptVqe(String),
+    /// Externally supplied integral arrays were inconsistent.
+    InvalidIntegralArray(String),
 }
 
 impl fmt::Display for ChemistryError {
@@ -63,6 +65,9 @@ impl fmt::Display for ChemistryError {
                 )
             }
             Self::AdaptVqe(message) => write!(f, "ADAPT-VQE failed: {message}"),
+            Self::InvalidIntegralArray(message) => {
+                write!(f, "invalid integral array: {message}")
+            }
         }
     }
 }
@@ -82,6 +87,108 @@ pub struct ElectronIntegrals {
     pub repulsion: Vec<Vec<Vec<Vec<f64>>>>,
     /// Classical repulsion between the nuclei, in hartree.
     pub nuclear_repulsion: f64,
+}
+
+impl ElectronIntegrals {
+    /// Builds integrals from arrays supplied by an external provider.
+    ///
+    /// This is the QC-Devs adapter seam: a caller can compute overlap,
+    /// kinetic, nuclear-attraction and electron-repulsion arrays with GBasis,
+    /// ModelHamiltonian or another tool and hand them to QuantumForge without
+    /// adding a Python dependency to the crate. Shapes, finite values,
+    /// one-electron symmetry and the eightfold two-electron symmetry are
+    /// checked before the object is accepted.
+    pub fn from_arrays(
+        overlap: Vec<Vec<f64>>,
+        kinetic: Vec<Vec<f64>>,
+        nuclear: Vec<Vec<f64>>,
+        repulsion: Vec<Vec<Vec<Vec<f64>>>>,
+        nuclear_repulsion: f64,
+    ) -> Result<Self, ChemistryError> {
+        let n = overlap.len();
+        if n == 0 {
+            return Err(ChemistryError::InvalidIntegralArray(
+                "at least one basis function is required".to_owned(),
+            ));
+        }
+        if !nuclear_repulsion.is_finite() {
+            return Err(ChemistryError::InvalidIntegralArray(
+                "nuclear repulsion must be finite".to_owned(),
+            ));
+        }
+        let check_matrix = |name: &str, matrix: &[Vec<f64>]| -> Result<(), ChemistryError> {
+            if matrix.len() != n || matrix.iter().any(|row| row.len() != n) {
+                return Err(ChemistryError::InvalidIntegralArray(format!(
+                    "{name} must be {n}x{n}"
+                )));
+            }
+            for (index, row) in matrix.iter().enumerate() {
+                if row.iter().any(|value| !value.is_finite()) {
+                    return Err(ChemistryError::InvalidIntegralArray(format!(
+                        "{name} has a non-finite entry"
+                    )));
+                }
+                for (other, &value) in row.iter().enumerate() {
+                    if (value - matrix[other][index]).abs() > 1e-8 {
+                        return Err(ChemistryError::InvalidIntegralArray(format!(
+                            "{name} is not symmetric"
+                        )));
+                    }
+                }
+            }
+            Ok(())
+        };
+        check_matrix("overlap", &overlap)?;
+        check_matrix("kinetic", &kinetic)?;
+        check_matrix("nuclear", &nuclear)?;
+        if repulsion.len() != n
+            || repulsion.iter().any(|row| {
+                row.len() != n
+                    || row
+                        .iter()
+                        .any(|inner| inner.len() != n || inner.iter().any(|deep| deep.len() != n))
+            })
+        {
+            return Err(ChemistryError::InvalidIntegralArray(format!(
+                "repulsion must be {n}x{n}x{n}x{n}"
+            )));
+        }
+        for p in 0..n {
+            for q in 0..n {
+                for r in 0..n {
+                    for s in 0..n {
+                        let value = repulsion[p][q][r][s];
+                        if !value.is_finite() {
+                            return Err(ChemistryError::InvalidIntegralArray(
+                                "repulsion has a non-finite entry".to_owned(),
+                            ));
+                        }
+                        let partners = [
+                            repulsion[q][p][r][s],
+                            repulsion[p][q][s][r],
+                            repulsion[q][p][s][r],
+                            repulsion[r][s][p][q],
+                            repulsion[s][r][p][q],
+                            repulsion[r][s][q][p],
+                            repulsion[s][r][q][p],
+                        ];
+                        if partners.iter().any(|other| (value - other).abs() > 1e-8) {
+                            return Err(ChemistryError::InvalidIntegralArray(
+                                "repulsion is not eightfold symmetric".to_owned(),
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        Ok(Self {
+            overlap,
+            kinetic,
+            nuclear,
+            repulsion,
+            nuclear_repulsion,
+        })
+    }
 }
 
 /// Gaussian exponents and contraction coefficients for a contracted 1s shell.

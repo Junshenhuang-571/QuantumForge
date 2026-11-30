@@ -13,6 +13,12 @@
   and leaves the input unchanged. The tutorial and docs now match the code.
 
 ### Added
+- **External integral adapter seam.** `ElectronIntegrals::from_arrays` accepts
+  overlap, kinetic, nuclear-attraction and electron-repulsion arrays from an
+  external provider, validating shapes, finite values and one-/two-electron
+  symmetries. Python gains `electron_integrals_from_arrays`. Two tests round-trip
+  H2 integrals and reject malformed arrays. The library-specific GBasis /
+  ModelHamiltonian adapter remains issue #7.
 - **Closed issue work: PSD diagonal repair, QNG training, NARMA-10 and a notebook.**
   `stabilize_kernel_matrix_with_diagonal` restores unit diagonal by disclosed
   correlation normalization; the existing function is unchanged.
