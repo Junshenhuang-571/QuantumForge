@@ -42,6 +42,7 @@ Start here. Everything is either rendered from the source (rustdoc, on
 - [QFT and phase estimation](wiki/QFT-and-QPE.md) — qubit ordering, the verified DFT convention, controlled-gate decompositions, and QPE peak tables
 - [Quantum kernel learning](wiki/Quantum-Kernels.md) — angle/ZZ feature maps, exact and seeded sampled fidelity, kernel-target alignment, ridge head
 - [Quantum reservoir computing](wiki/Quantum-Reservoir.md) — fixed seeded dynamics, washout, local/pair features and ridge readout
+- [MPS reservoir design](research/mps-reservoir-design.md) — wider registers without expanding the full state vector
 - [QML benchmark](qml-benchmark.md) — measured exact/sampled kernel and reservoir results against classical baselines
 - [Three-month roadmap](roadmap.md) — the scoped focus for funding and contributor onboarding
 - [Good first issues](good-first-issues.md) — six ready-to-open tasks for outside contributors

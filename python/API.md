@@ -365,6 +365,7 @@ Constructors: `repetition_code_bitflip(n)`, `repetition_code_phaseflip(n)`,
 | `ExperimentReport(experiment, git_sha)` | provenance object |
 | `quantum_reservoir_features_py(inputs, qubits, seed, washout, layers, quadratic_features)` | `list[list[float]]` |
 | `QuantumReservoir(qubits, seed, washout, layers, quadratic_features)` | seeded reservoir |
+| `MpsReservoir(qubits, max_bond, seed, washout, layers, quadratic_features)` | MPS-backed reservoir for wider registers |
 | `ParameterizedCircuit.quantum_fisher(params, inputs, qubits)` | full pure-state QFIM |
 | `ParameterizedCircuit.train_binary_classifier(...)` | trained parameters |
 | `RidgeReadout.fit(features, targets, alpha)` | `RidgeReadout` |
@@ -652,6 +653,11 @@ targets = [2.0 * row[0] - row[1] for row in features]
 readout = qf.RidgeReadout.fit(features, targets, 1e-6)
 print(readout.predict(features))
 ```
+
+`MpsReservoir` has the same `step`/`run` interface but stores the state as a
+matrix product state. It matches the dense reservoir on small registers and
+supports up to 24 qubits in this slice; bond growth is not bounded polynomially
+for arbitrary circuits.
 
 `quantum_reservoir_features` is a one-shot convenience wrapper. The design
 comparison is in `docs/research/qrc-design.md`.

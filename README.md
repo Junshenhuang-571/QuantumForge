@@ -134,9 +134,11 @@ The simulator uses floating point. Exact rational arithmetic is available in the
 | Build or verify quantum error-correcting codes | `qec` module and [QEC guide](docs/wiki/QEC-Codes.md) |
 | Use the library from Python | [Python setup and examples](python/README.md) and [API reference](python/API.md) |
 | Run short verified examples | [Runnable tutorials](docs/tutorials.md) — kernel, reservoir and optimizer round-trip |
+| Contribute or ask a question | [Good first issues](docs/good-first-issues.md) and [GitHub Discussions](https://github.com/Junshenhuang-571/QuantumForge/discussions) |
 | Explore QFT and phase estimation | [QFT and QPE guide](docs/wiki/QFT-and-QPE.md) and the `algorithms` API docs |
 | Run a reproducible quantum-kernel experiment | [Quantum kernel guide](docs/wiki/Quantum-Kernels.md) — exact/seeded sampled fidelity, alignment and ridge head |
 | Turn a time series into fixed quantum features | [Quantum reservoir guide](docs/wiki/Quantum-Reservoir.md) — seeded dynamics, washout and ridge readout |
+| Use wider reservoir registers | [MPS reservoir design](docs/research/mps-reservoir-design.md) — dense/MPS agreement and bond-dimension caveat |
 | Build a small H/He electronic-structure model | [Quantum chemistry guide](docs/wiki/Quantum-Chemistry.md) — bounded to STO-3G on H/He, with explicit non-goals |
 
 The analytic module supports exact rational and symbolic operations where defined. Simulation, optimization, and most algorithm outputs are numerical and depend on their configuration and convergence.

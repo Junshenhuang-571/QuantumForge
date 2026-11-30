@@ -13,6 +13,15 @@
   and leaves the input unchanged. The tutorial and docs now match the code.
 
 ### Added
+- **Community entry points.** GitHub Discussions is enabled and six drafted
+  good-first issues were opened as issues #4-#9. `docs/good-first-issues.md`
+  links the live issues, and the README points contributors to both channels.
+- **MPS-backed quantum reservoir (4 tests).** `MpsReservoir` uses the same
+  seeded dynamics as the dense reservoir but stores the state as a matrix
+  product state and extracts features by transfer contraction. It supports up
+  to 24 qubits with a caller-chosen bond dimension; `tests/qrc_mps.rs` checks
+  dense/MPS agreement on four qubits. Python gains `MpsReservoir`. The
+  primary-source comparison is in `docs/research/mps-reservoir-design.md`.
 - **Experimental scope and runnable tutorials.** Provider scaffolds are also
   reachable through `quantumforge::experimental`, whose `STATUS` constant says
   they are unsupported; `docs/experimental-scope.md` states the boundary.

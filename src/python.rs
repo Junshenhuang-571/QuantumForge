@@ -1238,6 +1238,55 @@ pub mod python_bindings {
         }
     }
 
+    /// Python wrapper for an MPS-backed fixed quantum reservoir.
+    #[pyclass]
+    struct PyMpsReservoir {
+        inner: crate::qrc::MpsReservoir,
+    }
+
+    #[pymethods]
+    impl PyMpsReservoir {
+        #[new]
+        #[pyo3(signature = (qubits=8, max_bond=8, seed=1, washout=2, layers=2, quadratic_features=false))]
+        fn new(
+            qubits: usize,
+            max_bond: usize,
+            seed: u64,
+            washout: usize,
+            layers: usize,
+            quadratic_features: bool,
+        ) -> PyResult<Self> {
+            let config = crate::qrc::MpsReservoirConfig {
+                qubits,
+                max_bond,
+                seed,
+                washout,
+                layers,
+                quadratic_features,
+            };
+            crate::qrc::MpsReservoir::new(config)
+                .map(|inner| Self { inner })
+                .map_err(|error| PyErr::new::<pyo3::exceptions::PyValueError, _>(error.to_string()))
+        }
+
+        fn step(&mut self, input: Vec<f64>) -> PyResult<Vec<f64>> {
+            self.inner
+                .step(&input)
+                .map_err(|error| PyErr::new::<pyo3::exceptions::PyValueError, _>(error.to_string()))
+        }
+
+        fn run(&mut self, inputs: Vec<Vec<f64>>) -> PyResult<Vec<Vec<f64>>> {
+            self.inner
+                .run(&inputs)
+                .map_err(|error| PyErr::new::<pyo3::exceptions::PyValueError, _>(error.to_string()))
+        }
+
+        #[getter]
+        fn feature_count(&self) -> usize {
+            self.inner.feature_count()
+        }
+    }
+
     /// Python wrapper for a fitted ridge readout.
     #[pyclass]
     struct PyRidgeReadout {
@@ -3046,6 +3095,7 @@ pub mod python_bindings {
         m.add_function(wrap_pyfunction!(quantum_natural_gradient_py, m)?)?;
         m.add_class::<PyExperimentReport>()?;
         m.add_class::<PyQuantumReservoir>()?;
+        m.add_class::<PyMpsReservoir>()?;
         m.add_class::<PyRidgeReadout>()?;
         m.add_function(wrap_pyfunction!(quantum_reservoir_features_py, m)?)?;
         m.add_function(wrap_pyfunction!(qpe_circuit_py, m)?)?;

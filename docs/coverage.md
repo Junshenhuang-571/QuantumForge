@@ -32,9 +32,10 @@ was raised to 600 seconds and the run then completed in about 31 minutes.
 
 **Overall: 74.52% — 13203 of 17717 lines.**
 
-> This measurement predates the `experimental` namespace and Python tutorials
-> added later on `main`. Module coverage was rechecked after those additions
-> and remains 100%; line coverage will be refreshed in the next campaign.
+> This measurement predates the `experimental` namespace, Python tutorials and
+> MPS reservoir added later on `main`. Module coverage was rechecked after those
+> additions and remains 100%; line coverage will be refreshed in the next
+> campaign.
 
 > Tarpaulin reported `+1.04%` relative to its own previous baseline. Percentages
 > from other commits, branches or toolchains are not directly comparable: the

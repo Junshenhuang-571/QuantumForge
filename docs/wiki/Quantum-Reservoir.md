@@ -56,6 +56,26 @@ readout = qf.RidgeReadout.fit(features, targets, 1e-6)
 print(readout.predict(features))
 ```
 
+## MPS-backed reservoirs
+
+`MpsReservoir` uses the same dynamics and feature definitions but stores the
+state as a matrix product state. It matches the dense reservoir on small
+registers and supports up to 24 qubits with a caller-chosen bond dimension.
+It does not materialise the `2^n` state vector; see
+[`docs/research/mps-reservoir-design.md`](../research/mps-reservoir-design.md)
+for the primary-source comparison and the entanglement caveat.
+
+```rust
+use quantumforge::qrc::{MpsReservoir, MpsReservoirConfig};
+
+let config = MpsReservoirConfig { qubits: 8, max_bond: 8, seed: 7, ..Default::default() };
+let mut reservoir = MpsReservoir::new(config).unwrap();
+let rows = vec![vec![0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8]];
+let features = reservoir.run(&rows).unwrap();
+```
+
+Python exposes `MpsReservoir` with the same `step`/`run` interface.
+
 ## Reporting contract and limits
 
 Report the qubit count, seed, washout, layer count, observables and readout

@@ -1,5 +1,7 @@
 # Good first issues
 
+Live issues: [#4](https://github.com/Junshenhuang-571/QuantumForge/issues/4), [#5](https://github.com/Junshenhuang-571/QuantumForge/issues/5), [#6](https://github.com/Junshenhuang-571/QuantumForge/issues/6), [#7](https://github.com/Junshenhuang-571/QuantumForge/issues/7), [#8](https://github.com/Junshenhuang-571/QuantumForge/issues/8), [#9](https://github.com/Junshenhuang-571/QuantumForge/issues/9). The bodies below are the original drafts.
+
 These are drafted issue bodies, ready to open on GitHub. Each is scoped to a
 single deliverable and includes the evidence required to close it.
 

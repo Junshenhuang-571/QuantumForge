@@ -454,6 +454,15 @@ def test_quantum_reservoir():
     check("ridge readout finite", all(abs(value) < 1e6 for value in predicted))
 
 
+def test_mps_reservoir():
+    series = [[0.1 * step, 0.2 * step, -0.05 * step] for step in range(8)]
+    reservoir = qf.MpsReservoir(qubits=3, max_bond=8, seed=5, washout=1, layers=2)
+    features = reservoir.run(series)
+    check("mps washout", len(features) == 7, len(features))
+    check("mps feature width", all(len(row) == 3 for row in features))
+    check("mps finite", all(value == value for row in features for value in row))
+
+
 def test_qml_advanced():
     repaired, minimum = qf.stabilize_kernel_matrix([[1.0, 2.0], [2.0, 1.0]], "clip")
     check("psd repair min eigenvalue", minimum < 0.0, minimum)
@@ -489,6 +498,7 @@ def main():
     test_quantum_kernels()
     test_quantum_reservoir()
     test_qml_advanced()
+    test_mps_reservoir()
     if failures:
         print(f"\n{len(failures)} FAILED: {failures}")
         return 1
