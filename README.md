@@ -47,6 +47,54 @@ quantumforge shots 2 1000 42 'Circuit[H[0], CNOT[0,1]]'
 
 From a source checkout, run the same command with `cargo run --bin quantumforge -- shots 2 1000 42 'Circuit[H[0], CNOT[0,1]]'`.
 
+## Compile OpenQASM 2.0 to typed IR
+
+QuantumForge's compiler accepts OpenQASM 2.0, validates the declared registers
+and operations into a width-preserving typed IR, and runs supported local
+optimizer passes by default:
+
+```sh
+quantumforge compile --input bell.qasm --output bell.ir.json
+quantumforge compile --input bell.qasm --no-optimize --output bell.unoptimized.json
+quantumforge compile --input - --schedule
+```
+
+Use `--target profile.json` for target-aware routing and lowering. A target
+profile declares a physical coupling graph and native entangler:
+
+```json
+{
+  "num_qubits": 3,
+  "edges": [[0, 1], [1, 2]],
+  "native_entangler": "cx",
+  "directed_cx_edges": [[0, 1], [1, 2]],
+  "initial_placement": "interaction_degree",
+  "single_qubit_gates": ["h", "rz"],
+  "supports_measurement": true,
+  "supports_classical_control": true,
+  "one_qubit_basis": "rz_h"
+}
+```
+
+```sh
+quantumforge compile --input bell.qasm --target profile.json --output bell.lowered.json
+quantumforge compile --input bell.qasm --schedule --output bell.schedule.json
+```
+
+The lowered artifact records the physical and logical widths, coupling and
+native basis, placement mappings, routing and correction counts, and the
+lowered IR plus logical schedule. Target lowering can route to the selected
+CX or CZ entangler, apply bounded RZ/H one-qubit lowering, and correct a
+native-CX direction with H conjugation only when the reverse edge and native
+H support are present. Placement modes are `identity`, `interaction_degree`,
+and `swap_count`.
+
+This is a local compiler/research feature, not hardware readiness: it does not
+model calibration, gate durations, pulse scheduling, readout noise, or
+hardware execution, and it does not submit jobs. Supported QASM2/target and
+JSON details, diagnostics, and compatibility limits are collected in the
+[quantum compiler guide](docs/quantum-compiler.md).
+
 ## Optimize a circuit
 
 The batch CLI can simplify a circuit and optionally route it onto a linear qubit topology:

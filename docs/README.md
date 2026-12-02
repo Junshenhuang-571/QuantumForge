@@ -8,6 +8,7 @@ Start here. Everything is either rendered from the source (rustdoc, on
 | I want to... | Go to |
 |---|---|
 | install and run my first circuit | [Getting started](getting-started.md) · [README](../../README.md) |
+| compile OpenQASM 2.0 and lower for a target profile | [Quantum compiler](quantum-compiler.md) |
 | understand the optimizer's current scope and next steps | [Optimizer assessment and roadmap](optimizer-roadmap.md) |
 | run a verified optimizer comparison and inspect its self-contained report | [Reproducible optimizer experiment](optimizer-experiment-workflow.md) |
 | choose a simulation approach for larger circuits | [Scaling strategy and product roadmap](scaling-and-product-strategy.md) |
@@ -29,6 +30,7 @@ Start here. Everything is either rendered from the source (rustdoc, on
 
 ## Guides
 
+- [Quantum compiler](quantum-compiler.md) — typed IR, target profiles, lowering, placement, routing, scheduling, schemas, and limits
 - [Algorithms](wiki/Algorithms.md) — algorithm modules and how they fit together
 - [Architecture](wiki/Architecture.md) — module layout and data flow
 - [QEC codes](wiki/QEC-Codes.md) — stabilizer codes, encoders, decoders
@@ -65,6 +67,7 @@ Rustdoc anchors (substitute the version you depend on):
 | Core linear algebra (spaces, operators, kets) | [`quantum`](https://docs.rs/quantumforge/latest/quantumforge/quantum/) |
 | Circuit algorithms (QAOA, HHL, Shor, Grover) | [`algorithms`](https://docs.rs/quantumforge/latest/quantumforge/algorithms/), [`algorithms_templates`](https://docs.rs/quantumforge/latest/quantumforge/algorithms_templates/) |
 | Cost-aware circuit optimization | [`optimizer`](https://docs.rs/quantumforge/latest/quantumforge/optimizer/) |
+| Typed compiler and target-aware lowering | [`compiler`](https://docs.rs/quantumforge/latest/quantumforge/compiler/), [`quantum_ir`](https://docs.rs/quantumforge/latest/quantumforge/quantum_ir/), [`target`](https://docs.rs/quantumforge/latest/quantumforge/target/) |
 | Tensor networks (MPS, TEBD, DMRG) | [`tensor_network`](https://docs.rs/quantumforge/latest/quantumforge/tensor_network/) |
 | MPS-based QAOA | [`mps_qaoa`](https://docs.rs/quantumforge/latest/quantumforge/mps_qaoa/) |
 | QAOA parameter transfer + targeted-layer | [`qaoa_transfer`](https://docs.rs/quantumforge/latest/quantumforge/qaoa_transfer/) |

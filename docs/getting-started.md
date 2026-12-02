@@ -57,6 +57,32 @@ For a small, unitary circuit, include `--thermal T1 T2 BETA_DELTA ONE_QUBIT_TIME
 
 Add `--compare --verify` to compare both `all` and `conservative` rewrite modes against the same input and target. The mode in the command selects which candidate is written to standard output; both candidates are checked for unitary equivalence, and the report includes resource counts and deterministic non-cryptographic fingerprints. Add `--thermal` to also simulate both candidates under the same thermal parameters. This comparison requires `--report FILE` and is limited to unitary circuits of at most 10 qubits; thermal simulation itself is limited to 8 qubits.
 
+### Compile OpenQASM 2.0 to validated typed IR
+
+Use `compile` separately from the legacy `optimize`/routing CLI to produce a
+width-preserving typed compiler artifact:
+
+```sh
+quantumforge compile --input circuit.qasm --output circuit.ir.json
+quantumforge compile --input circuit.qasm --no-optimize --output circuit.unoptimized.json
+quantumforge compile --input - --schedule
+```
+
+Add `--target profile.json` to route and lower the typed IR to a declared
+physical topology and native entangler. The target JSON contract and complete
+examples are documented in the [quantum compiler guide](quantum-compiler.md).
+
+```sh
+quantumforge compile --input circuit.qasm \
+  --target target.json --output circuit.lowered.json
+quantumforge compile --input circuit.qasm --schedule --output circuit.schedule.json
+```
+
+The generic compile path remains target-neutral. Target lowering is bounded
+to validated coupling, basis, placement, routing, and canonical RZ/H handling;
+it is not a hardware compiler and does not claim calibration or device
+execution support.
+
 ## Option 2: Add the Rust library
 
 In an existing Cargo project, add QuantumForge:
