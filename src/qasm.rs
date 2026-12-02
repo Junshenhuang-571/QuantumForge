@@ -19,6 +19,7 @@
 //! Not supported (QASM 3.0 features): `gate` modifiers, `ctrl`, `pow`,
 //! `gphase`, classical control flow, `if` statements.
 
+use crate::quantum_ir::{IrValidationError, QuantumIr};
 use crate::{Circuit, Gate};
 use std::collections::HashMap;
 use std::error::Error;
@@ -73,6 +74,42 @@ impl Error for QasmError {}
 pub fn parse_qasm(source: &str) -> Result<Circuit, QasmError> {
     let mut parser = QasmParser::new(source);
     parser.parse()
+}
+
+/// Parse QASM 2.0 directly into a validated typed IR, preserving declared
+/// qubit and classical-register widths, including idle bits.
+pub fn parse_qasm_ir(source: &str) -> Result<QuantumIr, QasmIrError> {
+    let mut parser = QasmParser::new(source);
+    let circuit = parser.parse().map_err(QasmIrError::Parse)?;
+    QuantumIr::from_circuit(&circuit, parser.qubit_count, parser.cbit_count)
+        .map_err(QasmIrError::Validation)
+}
+
+/// Failure while parsing QASM directly into the typed quantum IR.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum QasmIrError {
+    /// The source text is not supported or is syntactically invalid QASM.
+    Parse(QasmError),
+    /// Parsed operations do not satisfy the quantum IR's validation rules.
+    Validation(IrValidationError),
+}
+
+impl fmt::Display for QasmIrError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Parse(error) => error.fmt(f),
+            Self::Validation(error) => write!(f, "invalid QASM circuit: {error}"),
+        }
+    }
+}
+
+impl Error for QasmIrError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::Parse(error) => Some(error),
+            Self::Validation(error) => Some(error),
+        }
+    }
 }
 
 struct QasmParser<'a> {
@@ -155,8 +192,32 @@ impl<'a> QasmParser<'a> {
                 continue;
             }
 
-            // OPENQASM header
             if raw.starts_with("OPENQASM") {
+                let header = raw
+                    .split("//")
+                    .next()
+                    .unwrap_or(raw)
+                    .split("/*")
+                    .next()
+                    .unwrap_or(raw)
+                    .trim();
+                let version_tokens = header
+                    .strip_suffix(';')
+                    .map(|body| body.split_whitespace().collect::<Vec<_>>());
+                if version_tokens.as_deref() != Some(&["OPENQASM", "2.0"]) {
+                    let message = if header.starts_with("OPENQASM 3") {
+                        "QASM 3.0 is not supported; use QASM 2.0"
+                    } else {
+                        "unsupported or malformed OpenQASM header; expected OPENQASM 2.0;"
+                    };
+                    return Err(QasmError::new(self.position, message));
+                }
+                if header_seen {
+                    return Err(QasmError::new(
+                        self.position,
+                        "duplicate OPENQASM version header",
+                    ));
+                }
                 header_seen = true;
                 continue;
             }
@@ -164,14 +225,6 @@ impl<'a> QasmParser<'a> {
             // Include statement (skip standard library)
             if raw.starts_with("include") {
                 continue;
-            }
-
-            // QASM 3.0 version header — reject
-            if raw.starts_with("OPENQASM 3") {
-                return Err(QasmError::new(
-                    self.position,
-                    "QASM 3.0 is not supported; use QASM 2.0",
-                ));
             }
 
             if !header_seen {
@@ -1195,11 +1248,60 @@ cx q[0], q[1];
 
     #[test]
     fn reject_qasm3() {
-        let qasm = r#"
-OPENQASM 3.0;
-qubit q;
-"#;
-        assert!(parse_qasm(qasm).is_err());
+        let qasm = "OPENQASM 3.0;\nqreg q[1];\nh q[0];";
+        let error = parse_qasm(qasm).unwrap_err();
+        assert_eq!(error.line, 1);
+        assert_eq!(error.message, "QASM 3.0 is not supported; use QASM 2.0");
+    }
+
+    #[test]
+    fn reject_unsupported_or_malformed_qasm_headers() {
+        for header in ["OPENQASM 2.1;", "OPENQASM 4.0;", "OPENQASM 2.0"] {
+            let error = parse_qasm(&format!("{header}\nqreg q[1];"))
+                .expect_err("only a terminated QASM 2.0 header is supported");
+            assert_eq!(error.line, 1, "{header}");
+            assert_eq!(
+                error.message, "unsupported or malformed OpenQASM header; expected OPENQASM 2.0;",
+                "{header}"
+            );
+        }
+    }
+
+    #[test]
+    fn accept_qasm2_header_with_whitespace_and_trailing_comment() {
+        let qasm = "OPENQASM   2.0 ; // QASM 2.0\nqreg q[1];\nh q[0];";
+        assert_eq!(parse_qasm(qasm).unwrap().operations().len(), 1);
+    }
+
+    #[test]
+    fn reject_duplicate_qasm_headers() {
+        let qasm = "OPENQASM 2.0;\nOPENQASM 2.0;\nqreg q[1];";
+        let error = parse_qasm(qasm).unwrap_err();
+        assert_eq!(error.line, 2);
+        assert_eq!(error.message, "duplicate OPENQASM version header");
+    }
+
+    #[test]
+    fn parse_qasm_ir_preserves_declared_idle_register_bits() {
+        let qasm = "OPENQASM 2.0;\nqreg q[4];\ncreg c[3];\nh q[0];\nmeasure q[0] -> c[0];";
+        let ir = parse_qasm_ir(qasm).expect("valid QASM IR");
+        assert_eq!(ir.num_qubits(), 4);
+        assert_eq!(ir.num_classical_bits(), 3);
+        assert_eq!(ir.operations().len(), 2);
+    }
+
+    #[test]
+    fn parse_qasm_ir_rejects_widths_beyond_ir_limits() {
+        let qasm = format!(
+            "OPENQASM 2.0;\nqreg q[1];\ncreg c[{}];",
+            crate::quantum_ir::MAX_CLASSICAL_BITS + 1
+        );
+        assert!(matches!(
+            parse_qasm_ir(&qasm),
+            Err(QasmIrError::Validation(
+                IrValidationError::ClassicalWidthOutOfRange { .. }
+            ))
+        ));
     }
 
     #[test]

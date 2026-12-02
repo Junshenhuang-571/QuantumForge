@@ -6,6 +6,7 @@
 //! - Commutation-based reordering
 //! - Redundant gate removal
 
+use crate::quantum_ir::{IrOperation, IrValidationError, QuantumIr};
 use crate::{Circuit, CircuitOp, Complex64, Gate};
 use std::collections::HashMap;
 
@@ -660,15 +661,187 @@ fn remove_identity_gates(circuit: &mut Circuit) -> usize {
     original_len - ops.len()
 }
 
+/// Remove identity gates from a validated typed IR without losing register
+/// widths.
+///
+/// The returned IR is revalidated after the transformation. This is the typed
+/// IR entry point for the identity-removal pass; other optimizer passes still
+/// operate on the legacy `Circuit` representation.
+pub fn remove_identity_gates_ir(ir: &QuantumIr) -> Result<(QuantumIr, usize), IrValidationError> {
+    let operations = ir
+        .operations()
+        .iter()
+        .copied()
+        .filter(|operation| {
+            !matches!(operation, IrOperation::Gate { gate, .. } if is_identity_gate(*gate))
+        })
+        .collect::<Vec<_>>();
+    let removed = ir.operations().len() - operations.len();
+    let optimized =
+        QuantumIr::from_operations(ir.num_qubits(), ir.num_classical_bits(), operations)?;
+    Ok((optimized, removed))
+}
+
+/// Cancel adjacent inverse gates in a validated typed IR without losing
+/// register widths.
+///
+/// The pass applies only to unitary inverse pairs: supported one-qubit gates,
+/// CNOT, CZ, and SWAP. Measurements, conditions, and noise channels are
+/// preserved and therefore also prevent cancellation across them.
+pub fn cancel_inverse_pairs_ir(ir: &QuantumIr) -> Result<(QuantumIr, usize), IrValidationError> {
+    let mut reduced = Vec::with_capacity(ir.operations().len());
+    let mut cancellations = 0;
+    for operation in ir.operations().iter().copied() {
+        if reduced
+            .last()
+            .is_some_and(|previous| can_cancel_ir_pair(*previous, operation))
+        {
+            reduced.pop();
+            cancellations += 1;
+        } else {
+            reduced.push(operation);
+        }
+    }
+
+    let optimized = QuantumIr::from_operations(ir.num_qubits(), ir.num_classical_bits(), reduced)?;
+    Ok((optimized, cancellations))
+}
+
+/// Fuse adjacent same-axis rotations and supported phase-gate pairs in a
+/// validated typed IR without losing register widths.
+///
+/// The pass uses the legacy optimizer's `1e-10` near-zero threshold for
+/// rotation sums. Angle normalization is equivalent up to a circuit-wide
+/// global phase, which is physically unobservable and is accounted for by
+/// [`verify_unitary_equivalent`]. Operations other than directly adjacent
+/// single-qubit gates on the same target are barriers.
+pub fn fuse_rotations_ir(ir: &QuantumIr) -> Result<(QuantumIr, usize), IrValidationError> {
+    let mut fused = Vec::with_capacity(ir.operations().len());
+    let mut fusions = 0;
+    for operation in ir.operations().iter().copied() {
+        if let (
+            Some(IrOperation::Gate {
+                gate: previous_gate,
+                target: previous_target,
+            }),
+            IrOperation::Gate { gate, target },
+        ) = (fused.last_mut(), operation)
+            && *previous_target == target
+            && let Some(combined) = try_fuse_gates(*previous_gate, gate)
+        {
+            *previous_gate = combined;
+            fusions += 1;
+        } else {
+            fused.push(operation);
+        }
+    }
+
+    let optimized = QuantumIr::from_operations(ir.num_qubits(), ir.num_classical_bits(), fused)?;
+    Ok((optimized, fusions))
+}
+
+/// Statistics from the typed-IR optimization pipeline.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct QuantumIrOptimizeResult {
+    /// Identity operations removed before and after the other passes.
+    pub identities_removed: usize,
+    /// Adjacent inverse pairs canceled before and after rotation fusion.
+    pub cancellations: usize,
+    /// Adjacent single-qubit gate pairs fused.
+    pub fusions: usize,
+}
+
+/// Run the supported typed-IR optimization passes in a fixed order.
+///
+/// The order is identity removal, inverse cancellation, rotation/phase-gate
+/// fusion, then identity removal and inverse cancellation again to simplify
+/// operations exposed by fusion. This deliberately does not commute gates or
+/// invoke legacy `Circuit` optimizer code.
+pub fn optimize_quantum_ir(
+    ir: &QuantumIr,
+) -> Result<(QuantumIr, QuantumIrOptimizeResult), IrValidationError> {
+    let mut result = QuantumIrOptimizeResult::default();
+    let (mut current, removed) = remove_identity_gates_ir(ir)?;
+    result.identities_removed += removed;
+
+    let (next, canceled) = cancel_inverse_pairs_ir(&current)?;
+    current = next;
+    result.cancellations += canceled;
+
+    let (next, fusions) = fuse_rotations_ir(&current)?;
+    current = next;
+    result.fusions += fusions;
+
+    let (next, removed) = remove_identity_gates_ir(&current)?;
+    current = next;
+    result.identities_removed += removed;
+
+    let (next, canceled) = cancel_inverse_pairs_ir(&current)?;
+    current = next;
+    result.cancellations += canceled;
+    Ok((current, result))
+}
+
+fn can_cancel_ir_pair(first: IrOperation, second: IrOperation) -> bool {
+    match (first, second) {
+        (
+            IrOperation::Gate {
+                gate: first_gate,
+                target: first_target,
+            },
+            IrOperation::Gate {
+                gate: second_gate,
+                target: second_target,
+            },
+        ) => first_target == second_target && are_inverses(first_gate, second_gate),
+        (
+            IrOperation::Cnot {
+                control: first_control,
+                target: first_target,
+            },
+            IrOperation::Cnot {
+                control: second_control,
+                target: second_target,
+            },
+        ) => first_control == second_control && first_target == second_target,
+        (
+            IrOperation::Cz {
+                first: first_a,
+                second: first_b,
+            },
+            IrOperation::Cz {
+                first: second_a,
+                second: second_b,
+            },
+        )
+        | (
+            IrOperation::Swap {
+                first: first_a,
+                second: first_b,
+            },
+            IrOperation::Swap {
+                first: second_a,
+                second: second_b,
+            },
+        ) => {
+            (first_a == second_a && first_b == second_b)
+                || (first_a == second_b && first_b == second_a)
+        }
+        _ => false,
+    }
+}
+
 fn is_identity_op(op: &CircuitOp) -> bool {
     match op {
-        CircuitOp::SingleQubit { gate, .. } => match gate {
-            Gate::I => true,
-            Gate::Rx(angle) | Gate::Ry(angle) | Gate::Rz(angle) => {
-                normalize_angle(*angle).abs() < 1e-10
-            }
-            _ => false,
-        },
+        CircuitOp::SingleQubit { gate, .. } => is_identity_gate(*gate),
+        _ => false,
+    }
+}
+
+fn is_identity_gate(gate: Gate) -> bool {
+    match gate {
+        Gate::I => true,
+        Gate::Rx(angle) | Gate::Ry(angle) | Gate::Rz(angle) => normalize_angle(angle).abs() < 1e-10,
         _ => false,
     }
 }
@@ -798,9 +971,9 @@ fn try_fuse_gates(g1: Gate, g2: Gate) -> Option<Gate> {
         (Rz(a), Rz(b)) if (a + b).abs() < 1e-10 => Some(I),
 
         // Same-axis rotations add angles
-        (Rx(a), Rx(b)) => Some(Rx(normalize_angle(a + b))),
-        (Ry(a), Ry(b)) => Some(Ry(normalize_angle(a + b))),
-        (Rz(a), Rz(b)) => Some(Rz(normalize_angle(a + b))),
+        (Rx(a), Rx(b)) if (a + b).is_finite() => Some(Rx(normalize_angle(a + b))),
+        (Ry(a), Ry(b)) if (a + b).is_finite() => Some(Ry(normalize_angle(a + b))),
+        (Rz(a), Rz(b)) if (a + b).is_finite() => Some(Rz(normalize_angle(a + b))),
 
         // H = Rz(π/2) · Rx(π/2) · Rz(π/2) - not easily fused
         // S = Rz(π/2), S† = Rz(-π/2)

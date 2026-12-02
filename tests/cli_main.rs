@@ -31,13 +31,204 @@ fn run(args: &[&str]) -> (String, String, i32) {
 fn help_lists_the_subcommands() {
     let (stdout, _, code) = run(&["help"]);
     assert_eq!(code, 0);
-    for subcommand in ["demo", "eval", "simplify", "shots", "estimate"] {
+    for subcommand in ["demo", "eval", "simplify", "shots", "estimate", "compile"] {
         assert!(stdout.contains(subcommand), "help omits `{subcommand}`");
     }
     assert!(
         stdout.contains("Measure"),
         "help should document the mapping"
     );
+}
+
+#[test]
+fn compile_cli_emits_optimized_typed_ir_with_declared_widths() {
+    let input_path = std::env::temp_dir().join(format!(
+        "quantumforge-compile-cli-{}.qasm",
+        std::process::id()
+    ));
+    std::fs::write(
+        &input_path,
+        "OPENQASM 2.0;\nqreg q[3];\ncreg c[2];\nh q[0];\nh q[0];\nmeasure q[0] -> c[0];",
+    )
+    .expect("writes QASM input");
+    let output = Command::new(binary())
+        .args(["compile", "--input", input_path.to_str().unwrap()])
+        .output()
+        .expect("runs compiler CLI");
+    let _ = std::fs::remove_file(&input_path);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let document: serde_json::Value =
+        serde_json::from_slice(&output.stdout).expect("compiler emits valid JSON");
+    assert_eq!(document["num_qubits"], 3);
+    assert_eq!(document["num_classical_bits"], 2);
+    assert_eq!(document["operations"].as_array().unwrap().len(), 1);
+    assert_eq!(document["operations"][0]["type"], "measure");
+}
+
+#[test]
+fn compile_cli_emits_device_independent_logical_schedule() {
+    let input_path = temp_path("schedule-input.qasm");
+    std::fs::write(
+        &input_path,
+        "OPENQASM 2.0;\nqreg q[3];\nh q[0];\nh q[1];\ncx q[0],q[2];",
+    )
+    .unwrap();
+
+    let (stdout, stderr, code) = run(&[
+        "compile",
+        "--input",
+        input_path.to_str().unwrap(),
+        "--schedule",
+    ]);
+    let _ = std::fs::remove_file(&input_path);
+    assert_eq!(code, 0, "stderr: {stderr}");
+    let schedule: serde_json::Value =
+        serde_json::from_str(&stdout).expect("compile --schedule emits JSON");
+    assert_eq!(schedule["depth"], 2);
+    assert_eq!(schedule["qubit_depth"], serde_json::json!([2, 1, 2]));
+    assert_eq!(schedule["max_parallelism"], 2);
+    assert_eq!(schedule["layers"], serde_json::json!([[0, 1], [2]]));
+}
+
+#[test]
+fn compile_cli_accepts_target_profile_and_emits_lowered_artifact() {
+    let input_path = temp_path("target-input.qasm");
+    let profile_path = temp_path("target-profile.json");
+    let output_path = temp_path("target-output.json");
+    std::fs::write(
+        &input_path,
+        "OPENQASM 2.0;\nqreg q[3];\nh q[0];\ncz q[0],q[2];",
+    )
+    .expect("writes QASM input");
+    std::fs::write(
+        &profile_path,
+        r#"{"num_qubits":3,"edges":[[0,1],[1,2]],"native_entangler":"cx"}"#,
+    )
+    .expect("writes target profile");
+
+    let output = Command::new(binary())
+        .args([
+            "compile",
+            "--input",
+            input_path.to_str().unwrap(),
+            "--target",
+            profile_path.to_str().unwrap(),
+            "--output",
+            output_path.to_str().unwrap(),
+        ])
+        .output()
+        .expect("runs target-aware compiler CLI");
+    let _ = std::fs::remove_file(&input_path);
+    let _ = std::fs::remove_file(&profile_path);
+
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let document: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&output_path).expect("writes lowered artifact"))
+            .expect("lowered artifact is valid JSON");
+    let _ = std::fs::remove_file(&output_path);
+    assert_eq!(document["schema_version"], 1);
+    assert_eq!(document["logical_qubits"], 3);
+    assert_eq!(document["target"]["physical_qubits"], 3);
+    assert_eq!(document["target"]["native_entangler"], "cx");
+    assert_eq!(
+        document["target"]["coupling_edges"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+}
+
+#[test]
+fn compile_cli_applies_directed_cnot_correction() {
+    let input_path = temp_path("directed-cnot-input.qasm");
+    let profile_path = temp_path("directed-cnot-profile.json");
+    std::fs::write(&input_path, "OPENQASM 2.0;\nqreg q[2];\ncx q[0],q[1];").unwrap();
+    std::fs::write(
+        &profile_path,
+        r#"{"num_qubits":2,"edges":[[0,1]],"native_entangler":"cx","directed_cx_edges":[[1,0]]}"#,
+    )
+    .unwrap();
+
+    let (stdout, stderr, code) = run(&[
+        "compile",
+        "--input",
+        input_path.to_str().unwrap(),
+        "--target",
+        profile_path.to_str().unwrap(),
+    ]);
+    let _ = std::fs::remove_file(&input_path);
+    let _ = std::fs::remove_file(&profile_path);
+
+    assert_eq!(code, 0, "stderr: {stderr}");
+    let document: serde_json::Value =
+        serde_json::from_str(&stdout).expect("directed compile emits JSON");
+    assert_eq!(document["direction_corrections"], 1);
+    assert_eq!(
+        document["target"]["directed_cx_edges"],
+        serde_json::json!([[1, 0]])
+    );
+}
+
+#[test]
+fn compile_cli_applies_rz_h_one_qubit_basis() {
+    let input_path = temp_path("rz-h-input.qasm");
+    let profile_path = temp_path("rz-h-profile.json");
+    std::fs::write(&input_path, "OPENQASM 2.0;\nqreg q[1];\nx q[0];").unwrap();
+    std::fs::write(
+        &profile_path,
+        r#"{"num_qubits":1,"edges":[],"native_entangler":"cx","single_qubit_gates":["h","rz"],"one_qubit_basis":"rz_h"}"#,
+    )
+    .unwrap();
+
+    let (stdout, stderr, code) = run(&[
+        "compile",
+        "--input",
+        input_path.to_str().unwrap(),
+        "--target",
+        profile_path.to_str().unwrap(),
+    ]);
+    let _ = std::fs::remove_file(&input_path);
+    let _ = std::fs::remove_file(&profile_path);
+
+    assert_eq!(code, 0, "stderr: {stderr}");
+    let document: serde_json::Value =
+        serde_json::from_str(&stdout).expect("RZ/H compile emits JSON");
+    assert_eq!(document["target"]["one_qubit_basis"], "rz_h");
+    assert_eq!(document["one_qubit_decompositions"], 1);
+}
+
+#[test]
+fn compile_cli_rejects_incompatible_target_profile_gate_family() {
+    let input_path = temp_path("target-gate-input.qasm");
+    let profile_path = temp_path("target-gate-profile.json");
+    std::fs::write(&input_path, "OPENQASM 2.0;\nqreg q[1];\nh q[0];").unwrap();
+    std::fs::write(
+        &profile_path,
+        r#"{"num_qubits":1,"edges":[],"native_entangler":"cx","single_qubit_gates":["x"]}"#,
+    )
+    .unwrap();
+
+    let (_, stderr, code) = run(&[
+        "compile",
+        "--input",
+        input_path.to_str().unwrap(),
+        "--target",
+        profile_path.to_str().unwrap(),
+    ]);
+    let _ = std::fs::remove_file(&input_path);
+    let _ = std::fs::remove_file(&profile_path);
+
+    assert_eq!(code, 2);
+    assert!(stderr.contains("unsupported by target"), "got: {stderr}");
 }
 
 #[test]
