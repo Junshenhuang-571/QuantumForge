@@ -40,7 +40,19 @@ The current optimizer does **not** perform general initial layout search, native
 
 **First workflow:** import or construct a circuit → compare a named set of compiler variants → apply a versioned device/noise profile → inspect resource and observable changes with uncertainty → save a reproducible report and source artifacts.
 
-This workflow is only partly implemented. The optimizer can run both rewrite modes against the same input/target, verify them on supported unitary circuits, and compare their resources and optional T1/T2 simulation in one report. Version 2 reports carry normalized input and output circuit artifacts, both candidates, and deterministic non-cryptographic fingerprints. They still lack cryptographic artifact digests, versioned calibration profiles, arbitrary scheduled noise in the CLI, parameter/shot uncertainty, and comparison of multiple randomized compiler candidates in one run. The [reproducible optimizer workflow](optimizer-experiment-workflow.md) describes the artifact and its limits.
+This workflow is only partly implemented. The typed compiler can parse and validate
+OpenQASM 2.0, produce width-preserving IR, route and lower to neutral CX/CZ
+target profiles, apply bounded RZ/H lowering, report placement and directed-CX
+corrections, and emit deterministic logical scheduling. The optimizer can also
+run both rewrite modes against the same input/target, verify supported unitary
+candidates, and compare resources and optional T1/T2 simulation in one report.
+Version 2 reports carry normalized input and output circuit artifacts, both
+candidates, and deterministic non-cryptographic fingerprints. They still lack
+cryptographic artifact digests, versioned calibration profiles, physical timing,
+arbitrary scheduled noise in the CLI, parameter/shot uncertainty, and
+comparison of multiple randomized compiler candidates in one run. The
+[quantum compiler guide](quantum-compiler.md) and [reproducible optimizer
+workflow](optimizer-experiment-workflow.md) describe the artifacts and limits.
 
 ## Commercial model to validate
 
@@ -64,7 +76,8 @@ Do not build a hosted platform or claim demand until interviews and design partn
 
 1. Extend the versioned optimization-plus-thermal report with cryptographic artifact digests, calibration-profile identifiers, parameter/shot uncertainty, and multiple comparable compiler candidates.
 2. Add calibration-file import and versioning; start with provider-neutral data rather than promising live hardware access.
-3. Implement and benchmark general native-gate translation and layout search, then compare results against the established compilers.
+3. Expand native-gate translation beyond the implemented CX/CZ and bounded RZ/H
+   cases, and benchmark layout/routing quality with calibration-aware objectives.
 4. Add one provider adapter only after users identify a target and the end-to-end compilation contract is reliable.
 5. Prototype a team workflow only after design partners confirm a recurring collaboration problem.
 
