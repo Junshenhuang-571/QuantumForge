@@ -2,6 +2,7 @@
 //!
 //! Provides save/load functionality for circuits in multiple formats.
 
+use crate::quantum_ir::{IrOperation, IrValidationError, QuantumIr};
 use crate::{Circuit, CircuitOp, Gate};
 use serde::{Deserialize, Serialize};
 
@@ -223,6 +224,123 @@ impl SerializedCircuit {
 
         Ok(circuit)
     }
+
+    /// Validate and convert this document into a typed circuit IR.
+    ///
+    /// Unlike [`Self::to_circuit`], this preserves the declared register
+    /// widths and rejects operations that violate them.
+    pub fn to_quantum_ir(&self) -> Result<QuantumIr, serde_json::Error> {
+        if let Some(value) = self
+            .operations
+            .iter()
+            .find_map(|operation| match operation {
+                SerializedOp::ConditionalSingleQubit { value, .. } if *value > 1 => Some(*value),
+                _ => None,
+            })
+        {
+            return Err(invalid_serialized_data(format!(
+                "classical condition value {value} is not binary"
+            )));
+        }
+        for operation in &self.operations {
+            match operation {
+                SerializedOp::SingleQubit { gate, params, .. }
+                | SerializedOp::ConditionalSingleQubit { gate, params, .. } => {
+                    validate_gate_parameter_arity(gate, params)?;
+                }
+                SerializedOp::Channel {
+                    channel, params, ..
+                } => validate_channel_parameter_arity(channel, params)?,
+                _ => {}
+            }
+        }
+
+        let circuit = self.to_circuit()?;
+        QuantumIr::from_circuit(&circuit, self.num_qubits, self.num_classical_bits)
+            .map_err(validation_error)
+    }
+}
+
+impl QuantumIr {
+    /// Serialize the typed IR to pretty-printed JSON, including idle register
+    /// widths.
+    pub fn to_json(&self) -> Result<String, serde_json::Error> {
+        serde_json::to_string_pretty(&self.to_serialized()?)
+    }
+
+    /// Serialize the typed IR to compact JSON bytes, including idle register
+    /// widths.
+    pub fn to_json_bytes(&self) -> Result<Vec<u8>, serde_json::Error> {
+        serde_json::to_vec(&self.to_serialized()?)
+    }
+
+    /// Deserialize and validate a typed circuit IR from JSON.
+    pub fn from_json(json: &str) -> Result<Self, serde_json::Error> {
+        let serialized: SerializedCircuit = serde_json::from_str(json)?;
+        serialized.to_quantum_ir()
+    }
+
+    /// Deserialize and validate a typed circuit IR from JSON bytes.
+    pub fn from_json_bytes(bytes: &[u8]) -> Result<Self, serde_json::Error> {
+        let serialized: SerializedCircuit = serde_json::from_slice(bytes)?;
+        serialized.to_quantum_ir()
+    }
+
+    fn to_serialized(&self) -> Result<SerializedCircuit, serde_json::Error> {
+        let operations = self
+            .operations()
+            .iter()
+            .map(|operation| {
+                let operation = match *operation {
+                    IrOperation::Gate { gate, target } => CircuitOp::SingleQubit {
+                        gate,
+                        target: target.index(),
+                    },
+                    IrOperation::Cnot { control, target } => CircuitOp::Cnot {
+                        control: control.index(),
+                        target: target.index(),
+                    },
+                    IrOperation::Cz { first, second } => CircuitOp::Cz {
+                        first: first.index(),
+                        second: second.index(),
+                    },
+                    IrOperation::Swap { first, second } => CircuitOp::Swap {
+                        first: first.index(),
+                        second: second.index(),
+                    },
+                    IrOperation::Channel { channel, target } => CircuitOp::Channel {
+                        channel,
+                        target: target.index(),
+                    },
+                    IrOperation::Measure {
+                        target,
+                        classical_bit,
+                    } => CircuitOp::Measure {
+                        target: target.index(),
+                        classical_bit: classical_bit.index(),
+                    },
+                    IrOperation::ConditionalGate {
+                        classical_bit,
+                        value,
+                        gate,
+                        target,
+                    } => CircuitOp::ConditionalSingleQubit {
+                        classical_bit: classical_bit.index(),
+                        value: u8::from(value),
+                        gate,
+                        target: target.index(),
+                    },
+                };
+                serialize_op(&operation)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+
+        Ok(SerializedCircuit {
+            num_qubits: self.num_qubits(),
+            num_classical_bits: self.num_classical_bits(),
+            operations,
+        })
+    }
 }
 
 /// Serialize a CircuitOp to SerializedOp.
@@ -331,12 +449,7 @@ fn deserialize_gate(name: &str, params: &[f64]) -> Result<Gate, serde_json::Erro
         "Rx" => Rx(*params.first().unwrap_or(&0.0)),
         "Ry" => Ry(*params.first().unwrap_or(&0.0)),
         "Rz" => Rz(*params.first().unwrap_or(&0.0)),
-        _ => {
-            return Err(serde_json::Error::io(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                format!("Unknown gate: {name}"),
-            )));
-        }
+        _ => unreachable!("gate name and parameter count were checked above"),
     })
 }
 
@@ -360,13 +473,58 @@ fn deserialize_channel(
             gamma_down: *params.first().unwrap_or(&0.0),
             beta_delta: *params.get(1).unwrap_or(&0.0),
         },
+        _ => unreachable!("channel name and parameter count were checked above"),
+    })
+}
+
+fn validate_gate_parameter_arity(name: &str, params: &[f64]) -> Result<(), serde_json::Error> {
+    let expected = match name {
+        "Rx" | "Ry" | "Rz" => 1,
+        "I" | "X" | "Y" | "Z" | "H" | "S" | "Sdg" | "T" | "Tdg" => 0,
         _ => {
-            return Err(serde_json::Error::io(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                format!("Unknown noise channel: {name}"),
+            return Err(invalid_serialized_data(format!("unknown gate: {name}")));
+        }
+    };
+    validate_parameter_arity("gate", name, params.len(), expected)
+}
+
+fn validate_channel_parameter_arity(name: &str, params: &[f64]) -> Result<(), serde_json::Error> {
+    let expected = match name {
+        "Depolarizing" | "AmplitudeDamping" | "PhaseDamping" => 1,
+        "ThermalDamping" => 2,
+        _ => {
+            return Err(invalid_serialized_data(format!(
+                "unknown noise channel: {name}"
             )));
         }
-    })
+    };
+    validate_parameter_arity("noise channel", name, params.len(), expected)
+}
+
+fn validate_parameter_arity(
+    kind: &str,
+    name: &str,
+    actual: usize,
+    expected: usize,
+) -> Result<(), serde_json::Error> {
+    if actual == expected {
+        Ok(())
+    } else {
+        Err(invalid_serialized_data(format!(
+            "{kind} {name} expects {expected} parameter(s), received {actual}"
+        )))
+    }
+}
+
+fn invalid_serialized_data(message: impl Into<String>) -> serde_json::Error {
+    serde_json::Error::io(std::io::Error::new(
+        std::io::ErrorKind::InvalidData,
+        message.into(),
+    ))
+}
+
+fn validation_error(error: IrValidationError) -> serde_json::Error {
+    invalid_serialized_data(error.to_string())
 }
 
 #[cfg(test)]
@@ -435,5 +593,37 @@ mod tests {
         let orig_json = circuit.to_json().unwrap();
         let restored_json = restored.to_json().unwrap();
         assert_eq!(orig_json, restored_json);
+    }
+
+    #[test]
+    fn typed_ir_json_round_trip_preserves_idle_register_widths() {
+        let ir = QuantumIr::from_circuit(&Circuit::new(), 4, 3).unwrap();
+        let json = ir.to_json().unwrap();
+        let restored = QuantumIr::from_json(&json).unwrap();
+
+        assert_eq!(restored, ir);
+        assert_eq!(restored.num_qubits(), 4);
+        assert_eq!(restored.num_classical_bits(), 3);
+        assert_eq!(
+            QuantumIr::from_json_bytes(&ir.to_json_bytes().unwrap()).unwrap(),
+            ir
+        );
+    }
+
+    #[test]
+    fn typed_ir_json_rejects_malformed_operands_conditions_and_parameters() {
+        for json in [
+            r#"{"num_qubits":1,"num_classical_bits":0,"operations":[{"type":"single","gate":"H","target":1,"params":[]}]}"#,
+            r#"{"num_qubits":1,"num_classical_bits":1,"operations":[{"type":"conditional","classical_bit":0,"value":2,"gate":"X","target":0,"params":[]}]}"#,
+            r#"{"num_qubits":1,"num_classical_bits":0,"operations":[{"type":"single","gate":"Rx","target":0,"params":[]}]}"#,
+            r#"{"num_qubits":1,"num_classical_bits":0,"operations":[{"type":"channel","channel":"Depolarizing","target":0,"params":[]}]}"#,
+            r#"{"num_qubits":1,"num_classical_bits":0,"operations":[{"type":"single","gate":"UnknownGate","target":0,"params":[]}]}"#,
+            r#"{"num_qubits":1,"num_classical_bits":0,"operations":[{"type":"channel","channel":"UnknownChannel","target":0,"params":[]}]}"#,
+        ] {
+            assert!(
+                QuantumIr::from_json(json).is_err(),
+                "expected invalid document to fail: {json}"
+            );
+        }
     }
 }

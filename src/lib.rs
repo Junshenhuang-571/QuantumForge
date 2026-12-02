@@ -460,6 +460,8 @@ pub mod parser;
 pub use parser::parse_circuit;
 pub mod algorithms;
 pub mod algorithms_templates;
+/// Typed OpenQASM-to-IR compilation pipeline.
+pub mod compiler;
 pub mod gradients;
 pub mod hardware;
 pub mod optimizer;
@@ -475,12 +477,16 @@ pub mod qml;
 pub mod qrc;
 pub mod qtm;
 pub mod quantum;
+/// Typed, validated circuit representation for compiler workflows.
+pub mod quantum_ir;
 pub mod readout;
 pub mod repl;
 pub mod serialize;
 pub mod simulation_plan;
 pub mod stabilizer;
 pub mod subscore;
+/// Device-neutral topology validation and two-qubit-basis lowering.
+pub mod target;
 pub mod tensor_network;
 pub mod thermal;
 pub mod vqt;

@@ -28,6 +28,7 @@ fn main() {
         "simplify" => run_simplify(&args[1..].join(" ")),
         "shots" => run_shots(&args[1..]),
         "estimate" => run_estimate(&args[1..]),
+        "compile" => run_compile(&args[1..]),
         "optimize" => run_optimize(&args[1..]),
         #[cfg(feature = "llvm")]
         "llvm-ir" => run_llvm_ir(&args[1..].join(" ")),
@@ -41,6 +42,110 @@ fn main() {
             print_help();
             std::process::exit(2);
         }
+    }
+}
+
+fn run_compile(args: &[String]) {
+    let result = (|| {
+        let mut input_path = None;
+        let mut output_path = None;
+        let mut target_path = None;
+        let mut schedule_requested = false;
+        let mut options = quantumforge::compiler::CompileOptions::default();
+        let mut index = 0;
+        while index < args.len() {
+            match args[index].as_str() {
+                "--input" => {
+                    index += 1;
+                    input_path = Some(
+                        args.get(index)
+                            .ok_or_else(|| "--input requires a path (or - for stdin)".to_owned())?
+                            .as_str(),
+                    );
+                }
+                "--output" => {
+                    index += 1;
+                    output_path = Some(
+                        args.get(index)
+                            .ok_or_else(|| "--output requires a path (or - for stdout)".to_owned())?
+                            .as_str(),
+                    );
+                }
+                "--target" => {
+                    index += 1;
+                    target_path = Some(
+                        args.get(index)
+                            .ok_or_else(|| {
+                                "--target requires a target-profile JSON path".to_owned()
+                            })?
+                            .as_str(),
+                    );
+                }
+                "--schedule" => {
+                    schedule_requested = true;
+                }
+                "--no-optimize" => {
+                    options = quantumforge::compiler::CompileOptions::unoptimized();
+                }
+                argument => return Err(format!("unknown compile option: {argument}")),
+            }
+            index += 1;
+        }
+        let input_path = input_path.ok_or_else(|| {
+            "usage: quantumforge compile --input FILE|- [--output FILE|-] [--target PROFILE.json] [--schedule] [--no-optimize]"
+                .to_owned()
+        })?;
+        let source = if input_path == "-" {
+            use std::io::Read as _;
+            let mut source = String::new();
+            std::io::stdin()
+                .read_to_string(&mut source)
+                .map_err(|error| format!("could not read stdin: {error}"))?;
+            source
+        } else {
+            std::fs::read_to_string(input_path)
+                .map_err(|error| format!("could not read {input_path}: {error}"))?
+        };
+        let mut json = if let Some(path) = target_path {
+            let profile_source = std::fs::read_to_string(path)
+                .map_err(|error| format!("could not read target profile {path}: {error}"))?;
+            let target = quantumforge::target::TargetProfile::from_json(&profile_source)
+                .map_err(|error| format!("invalid target profile {path}: {error}"))?;
+            let lowered =
+                quantumforge::compiler::compile_qasm2_for_target(&source, options, &target)
+                    .map_err(|error| error.to_string())?;
+            lowered
+                .to_json()
+                .map_err(|error| format!("could not serialize lowered IR: {error}"))?
+        } else {
+            let compiled = quantumforge::compiler::compile_qasm2_with_options(&source, options)
+                .map_err(|error| error.to_string())?;
+            if schedule_requested {
+                serde_json::to_string_pretty(&compiled.logical_schedule())
+                    .map_err(|error| format!("could not serialize logical schedule: {error}"))?
+            } else {
+                compiled
+                    .to_json()
+                    .map_err(|error| format!("could not serialize compiled IR: {error}"))?
+            }
+        };
+        json.push('\n');
+        match output_path {
+            Some("-") | None => {
+                use std::io::Write as _;
+                std::io::stdout()
+                    .lock()
+                    .write_all(json.as_bytes())
+                    .map_err(|error| format!("could not write compiled IR to stdout: {error}"))?;
+            }
+            Some(path) => std::fs::write(path, json)
+                .map_err(|error| format!("could not write compiled IR to {path}: {error}"))?,
+        }
+        Ok::<(), String>(())
+    })();
+    if let Err(error) = result {
+        eprintln!("compilation error: {error}");
+        std::process::exit(2);
     }
 }
 
@@ -1544,9 +1649,12 @@ fn gate_name(gate: Gate) -> &'static str {
 
 fn print_help() {
     println!("QuantumForge — local quantum simulation and symbolic tools");
-    println!("\nUsage: quantumforge [demo|eval EXPR|simplify EXPR|optimize ...|help]");
+    println!("\nUsage: quantumforge [demo|eval EXPR|simplify EXPR|compile ...|optimize ...|help]");
     println!("       quantumforge shots QUBITS SHOTS SEED 'Circuit[...]'");
     println!("       quantumforge estimate QUBITS [MEMORY_BUDGET_MIB]");
+    println!(
+        "       quantumforge compile --input FILE|- [--output FILE|-] [--target PROFILE.json] [--schedule] [--no-optimize]"
+    );
     println!(
         "       quantumforge optimize QUBITS all|conservative [--line | --topology FILE] [--verify [--compare]] [--thermal T1 T2 BETA_DELTA ONE_QUBIT_TIME TWO_QUBIT_TIME] [--input FILE] [--format json|qasm] [--report FILE] [Circuit[...]]"
     );
@@ -1568,6 +1676,9 @@ fn print_help() {
          quantumforge optimize 3 all --line 'Circuit[H[0], H[0], CNOT[0,2]]'\n\
          quantumforge optimize 3 all --input bell.qasm --line --format qasm\n\
          quantumforge optimize 3 all --input bell.qasm --report compile-report.json\n\
+         quantumforge compile --input bell.qasm --output bell.ir.json\n\
+         quantumforge compile --input bell.qasm --target neutral-target.json --output bell.lowered.json\n\
+         quantumforge compile --input bell.qasm --schedule --output bell.schedule.json\n\
          quantumforge optimize 3 all --input bell.qasm --thermal 30 20 1 0.02 0.2 --report experiment.json\n\
          quantumforge optimize 3 all --input unitary.qasm --compare --verify --report comparison.json\n\
          quantumforge optimize 5 all --topology device-map.json --input circuit.qasm\n\
@@ -1578,6 +1689,7 @@ fn print_help() {
          shots samples every qubit when the circuit declares no Measure operations;\n\
          otherwise it uses the circuit's own Measure[q,c] mapping.\n\
          optimize writes reusable JSON to stdout by default; use --format qasm for OpenQASM 2.0, and --report FILE for a separate JSON provenance and metrics report.\n\
+         compile accepts OpenQASM 2.0 and emits validated, width-preserving QuantumForge IR JSON; it does not lower to a hardware target.\n\
          The resource summary is written to stderr."
     );
 }

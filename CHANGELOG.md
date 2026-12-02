@@ -3,6 +3,11 @@
 ## [Unreleased]
 
 ### Fixed
+- **OpenQASM version headers are validated explicitly.** The QASM 2 parser previously
+  accepted any line beginning with `OPENQASM` as a supported header, so
+  unsupported or malformed versions could reach QASM 2 parsing. The parser now
+  accepts only a terminated 2.0 header (with ordinary whitespace/comments),
+  rejects duplicate headers, and reports unsupported versions explicitly.
 - **Sampled quantum kernels now measure all qubits explicitly.** The first
   implementation reused `Circuit::run_shots` without `Measure` operations, so
   every shot landed in the empty-bitstring bucket and the estimate was zero.
@@ -13,6 +18,66 @@
   and leaves the input unchanged. The tutorial and docs now match the code.
 
 ### Added
+- **Typed OpenQASM compiler entry point.** `compiler::compile_qasm2` parses
+  OpenQASM 2.0 into validated `QuantumIr` and runs the typed local optimizer;
+  callers can disable optimization with `CompileOptions::unoptimized`.
+  `quantumforge compile --input FILE|-` emits width-preserving IR JSON. This
+  generic output does not target-lower the circuit or establish hardware
+  execution compatibility.
+- **Constrained target-neutral lowering API.** `TargetProfile` validates an
+  undirected coupling graph and CX-or-CZ native entangler choice.
+  `compile_qasm2_for_target` routes remote interactions with swap-and-restore
+  and decomposes CX/CZ/SWAP to the selected entangler basis. `LoweredProgram`
+  retains logical/physical widths and round-trips a metadata-bearing JSON
+  artifact, validating the embedded topology, layout, and entangler constraints
+  when loading it. Target profiles also declare supported one-qubit gate
+  families, measurement, and classical control; unsupported operations fail
+  with operation-indexed diagnostics rather than being emitted as if supported.
+  Optional `directed_cx_edges` now supports native CNOT direction constraints.
+  Reversal uses the proven H-H-CX-H-H sequence, records
+  `direction_corrections`, and rejects missing reverse edges or native H support
+  with precise diagnostics. Absent direction metadata preserves undirected
+  target-profile and lowered-artifact compatibility.
+  Neutral profiles and lowered artifacts now participate in the `compile`
+  CLI through `--target`; target JSON round-trips through the library and
+  retains all existing generic `compile` behavior when `--target` is omitted.
+  Optional `one_qubit_basis: "rz_h"` performs bounded RZ/H lowering for
+  existing fixed gates and Rx/Ry/Rz parameters. Decompositions preserve unitary
+  equivalence up to circuit-global phase and preserve conditional operations;
+  incomplete RZ/H native-gate lists are rejected. No general arbitrary-basis
+  synthesis is claimed.
+  `QuantumIr::logical_schedule` now reports deterministic ASAP logical layers,
+  operation/frontier indices, per-qubit and classical depths, and maximum
+  parallelism. Conditional operations conservatively create barriers.
+  `compile --schedule` emits this analysis; lowered JSON includes it for
+  round-trip validation. This is logical scheduling only.
+  `InitialPlacement::InteractionDegree` provides a bounded cost-aware layout
+  option: it ranks logical interaction degree against physical coupling degree
+  and reports explicit initial/final logical-to-physical mappings. Identity
+  placement remains the default; final mapping remains the initial permutation
+  because the existing router restores temporary swaps.
+  `InitialPlacement::SwapCount` adds a deterministic, bounded local search over
+  initial layouts, minimizing the exact inserted-SWAP count of that router
+  using unweighted topology distances. It is a heuristic, not a global
+  optimum; it does not model direction-correction cost, gate duration, or
+  calibration, and explicit source SWAP operations retain identity placement.
+  Direction, calibration, pulse code, and hardware execution are
+  not modeled.
+- **Validated quantum circuit IR foundation.** `quantum_ir::QuantumIr` provides
+  explicit qubit/classical widths and distinct typed operand IDs, with a
+  checked adapter from legacy circuits and a validating builder. It rejects
+  invalid operand ranges, repeated two-qubit operands, non-finite gate angles,
+  invalid noise parameters, and non-binary classical conditions. Existing
+  `Circuit` execution and serialization remain unchanged.
+- **Width-preserving typed-IR boundaries.** `parse_qasm_ir` and the `QuantumIr`
+  JSON APIs preserve declared idle qubit/classical bits. Typed JSON loading
+  validates operand ranges, conditions, and exact gate/channel parameter
+  counts. The optimizer now exposes typed identity-removal, adjacent
+  inverse-pair cancellation and rotation-fusion passes plus a fixed-order
+  typed optimization pipeline; they retain declared widths. Rotation fusion
+  inherits the legacy `1e-10` near-zero approximation threshold, skips
+  non-finite sums, and treats angle normalization as equivalent up to global
+  phase. Other passes remain on the legacy `Circuit`.
 - **External integral adapter seam.** `ElectronIntegrals::from_arrays` accepts
   overlap, kinetic, nuclear-attraction and electron-repulsion arrays from an
   external provider, validating shapes, finite values and one-/two-electron
