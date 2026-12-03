@@ -4,8 +4,8 @@ build-backend = "maturin.BuildBackend"
 
 [project]
 name = "quantumforge"
-version = "0.3.0"
-description = "Exact-rational quantum simulation kernel: CPU, CUDA, LLVM backends with circuits, VQE, MBQC, AQC, QTM, QEC, tensor networks"
+version = "0.2.10"
+description = "Exact-rational quantum simulation kernel: CPU, CUDA, LLVM backends with circuits, VQE, MBQC, AQT, QTM, QEC, tensor networks"
 readme = "README.md"
 license = {text = "Apache-2.0"}
 authors = [{name = "Junshen Huang", email = "junshenhuangc@126.com"}]
@@ -17,7 +17,6 @@ classifiers = [
     "Intended Audience :: Science/Research",
     "License :: OSI Approved :: Apache Software License",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Rust",
     "Topic :: Scientific/Engineering :: Physics",
 ]
 
@@ -26,7 +25,7 @@ classifiers = [
 # contain a `quantumforge/` directory: such a directory shadows the installed
 # wheel for any interpreter that has the checkout on sys.path (a bare
 # `python -c "import quantumforge"` from the root then fails with
-# "No module named quantumforge.quantumforge").
+# "No module named quantumforge.quantumforge" ).
 python-source = "python"
 features = ["python"]
 manylinux = "2_28"
