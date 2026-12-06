@@ -322,8 +322,11 @@ pub(crate) fn solve(matrix: &[Vec<f64>], rhs: &[f64]) -> Result<Vec<f64>, QmlErr
         augmented.swap(column, pivot);
         for row in (column + 1)..n {
             let factor = augmented[row][column] / augmented[column][column];
-            for k in column..=n {
-                augmented[row][k] -= factor * augmented[column][k];
+            let (upper, lower) = augmented.split_at_mut(row);
+            let pivot_row = &upper[column];
+            for (target, pivot_value) in lower[0][column..=n].iter_mut().zip(&pivot_row[column..=n])
+            {
+                *target -= factor * pivot_value;
             }
         }
     }

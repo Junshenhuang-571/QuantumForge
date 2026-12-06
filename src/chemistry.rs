@@ -153,11 +153,10 @@ impl ElectronIntegrals {
                 "repulsion must be {n}x{n}x{n}x{n}"
             )));
         }
-        for p in 0..n {
-            for q in 0..n {
-                for r in 0..n {
-                    for s in 0..n {
-                        let value = repulsion[p][q][r][s];
+        for (p, repulsion_p) in repulsion.iter().enumerate() {
+            for (q, repulsion_pq) in repulsion_p.iter().enumerate() {
+                for (r, repulsion_pqr) in repulsion_pq.iter().enumerate() {
+                    for (s, &value) in repulsion_pqr.iter().enumerate() {
                         if !value.is_finite() {
                             return Err(ChemistryError::InvalidIntegralArray(
                                 "repulsion has a non-finite entry".to_owned(),
@@ -351,8 +350,8 @@ pub fn sto3g_integrals(atoms: &[Atom]) -> Result<ElectronIntegrals, ChemistryErr
             }
         }
         let normalisation = self_overlap.sqrt().recip();
-        for i in 0..3 {
-            coefficients[index][i] = current.coefficients[i] * normalisation;
+        for (i, coefficient) in coefficients[index].iter_mut().enumerate() {
+            *coefficient = current.coefficients[i] * normalisation;
         }
     }
 

@@ -235,13 +235,14 @@ fn hhl_solve_general_matches_an_independent_gaussian_solve() {
             .max_by(|r1, r2| m[*r1][col].abs().partial_cmp(&m[*r2][col].abs()).unwrap())
             .unwrap();
         m.swap(col, pivot);
+        let pivot_row = m[col];
         for row in 0..3 {
             if row == col {
                 continue;
             }
             let factor = m[row][col] / m[col][col];
-            for k in col..4 {
-                m[row][k] -= factor * m[col][k];
+            for (target, pivot_value) in m[row][col..4].iter_mut().zip(&pivot_row[col..4]) {
+                *target -= factor * pivot_value;
             }
         }
     }

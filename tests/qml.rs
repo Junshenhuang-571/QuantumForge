@@ -38,11 +38,11 @@ fn kernel_matrix_is_symmetric_with_unit_diagonal() {
     let rows = vec![vec![0.1, 0.2], vec![0.4, -0.3], vec![1.1, 0.7]];
     let matrix = kernel.matrix(&rows, &rows).expect("kernel matrix");
     assert_eq!(matrix.len(), 3);
-    for i in 0..3 {
-        assert!((matrix[i][i] - 1.0).abs() < 1e-12);
-        for j in 0..3 {
-            assert!((matrix[i][j] - matrix[j][i]).abs() < 1e-12);
-            assert!((0.0..=1.0).contains(&matrix[i][j]));
+    for (i, row) in matrix.iter().enumerate() {
+        assert!((row[i] - 1.0).abs() < 1e-12);
+        for (j, value) in row.iter().enumerate() {
+            assert!((value - matrix[j][i]).abs() < 1e-12);
+            assert!((0.0..=1.0).contains(value));
         }
     }
 }
