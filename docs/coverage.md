@@ -23,26 +23,39 @@ scripts respectively (both listed explicitly in the script rather than implied).
 ## Line coverage
 
 One `cargo tarpaulin --lib --tests --out Stdout --timeout 600` run on `main`
-commit `2fe6920`, 2026-11-30. Toolchain rustc 1.95.0-nightly
+commit `64d5040`, 2026-12-07. Toolchain rustc 1.95.0-nightly
 (de6d33c03 2026-01-28), Windows, debug profile, default features. `--lib
 --tests` covers library unit tests and integration suites; examples and
-doctests are **not** included. The first attempt at the default 60-second
-timeout failed on `pauli_native_step_scales_to_the_surface_code`; the timeout
-was raised to 600 seconds and the run then completed in about 31 minutes.
+doctests are **not** included. The 600-second timeout is mandatory rather than
+cosmetic: the first attempt at the default 60-second limit failed on
+`pauli_native_step_scales_to_the_surface_code`, and at 600 seconds the run
+completes in about 31 minutes.
 
-**Overall: 74.52% — 13203 of 17717 lines.**
+**Overall: 77.02% — 14628 of 18993 lines.**
 
-> This measurement predates the `experimental` namespace, Python tutorials and
-> MPS reservoir added later on `main`. Module coverage was rechecked after those
-> additions and remains 100%; line coverage will be refreshed in the next
-> campaign.
+> The worktree carried one uncommitted edit during this run (`src/bin/main.rs`,
+> CLI overwrite-policy guard). `--lib --tests` does not build binary targets, so
+> that file is outside the measured denominator.
 
-> Tarpaulin reported `+1.04%` relative to its own previous baseline. Percentages
+> Tarpaulin reported `+0.01%` relative to its own previous baseline. Percentages
 > from other commits, branches or toolchains are not directly comparable: the
-> denominator grew from 16952 to 17717 lines as QML, reservoir, experiment and
-> assurance code was added. Compare absolute `covered/total` too.
+> denominator moved 16952 → 17717 → 18993 lines as QML, reservoir, experiment,
+> compiler and assurance code was added. Compare absolute `covered/total` too.
+
+### Previous run (2026-11-30)
+
+The campaign before this one ran on `main` commit `2fe6920`, 2026-11-30, with
+the same command, toolchain and platform: **74.52% — 13203 of 17717 lines**,
+reported by tarpaulin as `+1.04%` against *its* predecessor. Between the two
+runs the crate gained 1276 instrumented lines and 1425 covered lines, a net
++2.50 percentage points. The per-module tables below are the 2026-11-30
+snapshot: the 2026-12-07 run reported the aggregate only, so module counts were
+not re-derived and must not be attributed to `64d5040`.
 
 ### Lowest coverage
+
+Counts in this section and the two that follow are the 2026-11-30 snapshot
+(commit `2fe6920`); see the note above.
 
 | file | covered/total | note |
 |---|---|---|

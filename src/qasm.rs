@@ -671,6 +671,27 @@ impl<'a> QasmParser<'a> {
         gate_name: &str,
         indices: &[usize],
     ) -> Result<(), QasmError> {
+        let required_qubits = match gate_name {
+            "x" | "X" | "y" | "Y" | "z" | "Z" | "h" | "H" | "s" | "S" | "sdg" | "Sdg" | "t"
+            | "T" | "tdg" | "Tdg" | "id" | "I" | "Identity" => 1,
+            "cx" | "CX" | "cnot" | "CNOT" | "cz" | "CZ" | "swap" | "SWAP" => 2,
+            "ccx" | "CCX" | "toffoli" => 3,
+            _ => {
+                return Err(QasmError::new(
+                    self.position,
+                    format!("unknown gate '{gate_name}'"),
+                ));
+            }
+        };
+        if indices.len() != required_qubits {
+            return Err(QasmError::new(
+                self.position,
+                format!(
+                    "gate '{gate_name}' expects {required_qubits} qubit argument(s) but got {}",
+                    indices.len()
+                ),
+            ));
+        }
         match gate_name {
             // Single-qubit gates
             "x" | "X" => {
@@ -731,12 +752,7 @@ impl<'a> QasmParser<'a> {
                 self.circuit.push(Gate::Tdg, b);
                 self.circuit.cnot(a, b);
             }
-            _ => {
-                return Err(QasmError::new(
-                    self.position,
-                    format!("unknown gate '{gate_name}'"),
-                ));
-            }
+            _ => unreachable!("builtin gate names are validated before dispatch"),
         }
         Ok(())
     }
@@ -832,6 +848,30 @@ impl<'a> QasmParser<'a> {
         params: &[f64],
         indices: &[usize],
     ) -> Result<(), QasmError> {
+        let required_params = match name {
+            "rx" | "Rx" | "ry" | "Ry" | "rz" | "Rz" | "u1" | "U1" => 1,
+            "u2" | "U2" => 2,
+            "u3" | "U3" => 3,
+            _ => {
+                // Non-parameterized gate — just apply it
+                return self.apply_builtin_gate_on_qubits(name, indices);
+            }
+        };
+        if params.len() != required_params {
+            return Err(QasmError::new(
+                self.position,
+                format!(
+                    "gate '{name}' expects {required_params} parameter(s) but got {}",
+                    params.len()
+                ),
+            ));
+        }
+        if indices.is_empty() {
+            return Err(QasmError::new(
+                self.position,
+                format!("gate '{name}' requires a target qubit"),
+            ));
+        }
         match name {
             "rx" | "Rx" => {
                 self.circuit.push(Gate::Rx(params[0]), indices[0]);
@@ -861,10 +901,7 @@ impl<'a> QasmParser<'a> {
                 self.circuit.push(Gate::Ry(params[0]), indices[0]);
                 self.circuit.push(Gate::Rz(params[1]), indices[0]);
             }
-            _ => {
-                // Non-parameterized gate — just apply it
-                return self.apply_builtin_gate_on_qubits(name, indices);
-            }
+            _ => unreachable!("parameterised gate names are matched above"),
         }
         Ok(())
     }
