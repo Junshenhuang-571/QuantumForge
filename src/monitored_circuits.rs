@@ -15,8 +15,28 @@
 use rand_distr::{Distribution, Normal};
 use std::f64::consts::PI;
 
-/// Hyperbolic cotangent: coth(x) = cosh(x) / sinh(x)
+/// Hyperbolic cotangent: coth(x) = cosh(x) / sinh(x).
+///
+/// Beyond |x| ≈ 20, `sinh` and `cosh` both overflow to `inf` and their ratio
+/// is `NaN` rather than ±1, so the asymptotic limit is applied directly. The
+/// DMPK drift reaches these arguments whenever a Langevin trajectory wanders
+/// far from the chamber centre, and `NaN` there silently destroys the ordering
+/// update downstream.
 fn coth(x: f64) -> f64 {
+    // The repulsive core, and both singular endpoints are hit in practice.
+    // The DMPK Langevin equation starts every coordinate coincident at zero,
+    // where sinh(0) = 0 makes coth = inf; and for |x| ≳ 710 both sinh and cosh
+    // saturate to inf, so their ratio is NaN rather than the correct ±1.
+    if x.abs() < 1e-12 {
+        // Along the measure-zero diagonal the exact net drift vanishes by the
+        // pairwise cancellation in Σ_{m≠n} coth(z_n − z_m); returning 0 there
+        // avoids an unphysical infinite impulse while the noise immediately
+        // separates the coordinates anyway.
+        return 0.0;
+    }
+    if x.abs() > 20.0 {
+        return if x > 0.0 { 1.0 } else { -1.0 };
+    }
     x.cosh() / x.sinh()
 }
 
@@ -93,13 +113,23 @@ pub fn prepotential(z: &[f64]) -> f64 {
     phi
 }
 
-/// Exact joint PDF P(z⃗, s) from Eq. (114)
+/// Exact joint PDF P(z⃗, s) from Eq. (114).
+///
+/// The result is a density on the ordered chamber z₁ ≥ z₂ ≥ … ≥ z_N; outside
+/// it the DMPK probability is zero, and the Vandermonde×sinh product would
+/// otherwise be even under any swap of two coordinates and so would silently
+/// assign weight to the mirrored configuration. The ordering is enforced
+/// explicitly rather than left implicit.
 pub fn exact_pdf(z: &[f64], s: f64) -> f64 {
     let n = z.len();
     if n == 0 {
         return 0.0;
     }
     if s <= 0.0 {
+        return 0.0;
+    }
+    // Outside the ordered chamber the density vanishes.
+    if z.windows(2).any(|pair| pair[0] < pair[1]) {
         return 0.0;
     }
 
@@ -171,6 +201,13 @@ pub fn asymptotic_drift_velocities(n: usize) -> Vec<f64> {
 pub fn long_time_pdf(z: &[f64], s: f64, c: &[f64]) -> f64 {
     let n = z.len();
     if s <= 0.0 || n != c.len() {
+        return 0.0;
+    }
+    // The approximant inherits the ordered-chamber support of the exact
+    // solution: outside it the DMPK probability is zero, and the product of
+    // one-dimensional Gaussians alone would instead be even under any swap
+    // and assign weight to the mirrored configuration.
+    if z.windows(2).any(|pair| pair[0] < pair[1]) {
         return 0.0;
     }
 
@@ -326,8 +363,10 @@ impl LangevinSimulator {
                 z[i] += 0.5 * noise[i] + (self.params.gamma / 4.0) * drift[i] * self.dt;
             }
 
-            // Enforce ordering z₁ ≥ z₂ ≥ ... ≥ zₙ
-            z.sort_by(|a, b| b.partial_cmp(a).unwrap());
+            // Enforce ordering z₁ ≥ z₂ ≥ ... ≥ zₙ. `total_cmp` (unlike
+            // `partial_cmp` + unwrap) cannot panic should a coordinate ever go
+            // non-finite.
+            z.sort_by(|a, b| b.total_cmp(a));
 
             time_steps.push(step as f64 * self.dt);
             trajectories.push(z.clone());
@@ -346,7 +385,10 @@ impl LangevinSimulator {
         let mut mean_z = vec![vec![0.0; self.n]; num_steps + 1];
         let mut var_z = vec![vec![0.0; self.n]; num_steps + 1];
 
-        for (traj, trajectory) in (0..num_trajectories).map(|_| self.run_trajectory(num_steps).1).enumerate() {
+        for (traj, trajectory) in (0..num_trajectories)
+            .map(|_| self.run_trajectory(num_steps).1)
+            .enumerate()
+        {
             for (step, z_vals) in trajectory.into_iter().enumerate() {
                 mean_z[step]
                     .iter_mut()
@@ -414,12 +456,19 @@ pub fn extract_lyapunov_exponents(time_steps: &[f64], mean_z: &[Vec<f64>]) -> Ve
 
 /// Computes Rényi entropies from singular values (Eq. 121)
 pub fn renyi_entropy(z: &[f64], alpha: f64) -> f64 {
-    if alpha == 1.0 {
-        // Von Neumann entropy limit
+    // The singular values of a channel's Kraus operators enter as weights
+    // w_n ∝ e^{2 z_n}, so the Rényi entropy of the reduced state is
+    // S_α = (1/(1-α)) log(Σ w_n^α) + (α/(1-α)) log(Σ w_n)
+    //       = (1/(1-α)) [log Σ e^{2α z_n} - α log Σ e^{2 z_n}],
+    // which is the closed form below. The α → 1 limit must be taken before
+    // the prefactor 1/(1-α) evaluates; doing it afterwards cancels a factor
+    // of two, because log w_n = 2 z_n - log(Σ w).
+    if (alpha - 1.0).abs() < 1e-12 {
         let sum_ez: f64 = z.iter().map(|&zi| (2.0 * zi).exp()).sum();
         let sum_ez_log: f64 = z.iter().map(|&zi| (2.0 * zi).exp() * zi).sum();
         if sum_ez > 0.0 {
-            return -(sum_ez_log / sum_ez) + sum_ez.ln();
+            // S₁ = -2 Σ p_n z_n + log Z with p_n = e^{2 z_n}/Z.
+            return -2.0 * (sum_ez_log / sum_ez) + sum_ez.ln();
         }
         return 0.0;
     }
@@ -554,40 +603,52 @@ impl DMPKWire {
     }
 }
 
-/// 2D Fokker-Planck solver for the joint PDF P(z₁, z₂; s)
+/// 2D Fokker-Planck solver for the joint PDF P(z₁, z₂; s).
+///
+/// Both coordinates live on the same grid `[-half_width, half_width]`, so the
+/// ordered chamber z₁ ≥ z₂ is exactly the lower triangle `i ≥ j` of the grid.
+/// With a shared domain the constraint is well defined; with two unrelated
+/// ranges the "forbidden chamber" would either be empty or cover the whole
+/// grid, neither of which corresponds to the DMPK integration region.
+///
 /// ∂ₛP = -∂_{z₁}(D₁P) - ∂_{z₂}(D₂P) + ∂²_{z₁}P + ∂²_{z₂}P
-/// with D₁ = 2 coth(z₁ - z₂), D₂ = 2 coth(z₂ - z₁)
+/// with D₁ = 2 coth(z₁ - z₂), D₂ = 2 coth(z₂ - z₁) = -D₁
 pub struct FokkerPlanck2D {
-    z1_min: f64,
-    z1_max: f64,
-    z2_min: f64,
+    half_width: f64,
     grid_size: usize,
     dz: f64,
     dt: f64,
 }
 
 impl FokkerPlanck2D {
-    /// Creates a new 2D Fokker-Planck solver.
-    pub fn new(
-        z1_min: f64,
-        z1_max: f64,
-        z2_min: f64,
-        grid_size: usize,
-    ) -> Self {
-        let dz = (z1_max - z1_min) / (grid_size - 1) as f64;
-        let dt = 0.4 * dz * dz; // CFL condition
+    /// Creates a new 2D Fokker-Planck solver with both coordinates on
+    /// `[-half_width, half_width]`, discretized on a `grid_size × grid_size`
+    /// lattice.
+    pub fn new(half_width: f64, grid_size: usize) -> Self {
+        let dz = 2.0 * half_width / (grid_size - 1) as f64;
+        // Two stability limits bind at once: the diffusive CFL dt ≤ dz²/2 and,
+        // because the drift diverges as ~2/Δ on the diagonal, the advective
+        // CFL dt ≤ dz/|D|max with |D|max = 2 coth(dz) evaluated at the closest
+        // admissible separation Δ = dz. Taking the stricter of the two keeps
+        // the explicit update stable where either alone would not.
+        let drift_max = 2.0 * coth(dz);
+        let dt = 0.4 * (dz * dz).min(dz / drift_max);
         Self {
-            z1_min,
-            z1_max,
-            z2_min,
+            half_width,
             grid_size,
             dz,
             dt,
         }
     }
 
+    /// Coordinate value of grid index `i` in either coordinate.
+    pub fn coordinate(&self, i: usize) -> f64 {
+        -self.half_width + i as f64 * self.dz
+    }
+
     /// Solves the 2D Fokker-Planck equation up to rescaled time s_max.
-    /// Returns (time_steps, PDF_history) where PDF_history[t][i][j] = P(z₁ᵢ, z₂ⱼ, s_t)
+    /// Returns (time_steps, PDF_history) where PDF_history[t][i][j] = P(z₁ᵢ, z₂ⱼ, s_t),
+    /// with `i` indexing z₁ and `j` indexing z₂ on the shared grid.
     pub fn solve(
         &self,
         s_max: f64,
@@ -598,46 +659,57 @@ impl FokkerPlanck2D {
         let mut history = Vec::with_capacity(steps + 1);
         history.push(pdf.clone());
 
-        let z1_grid: Vec<f64> = (0..self.grid_size)
-            .map(|i| self.z1_min + i as f64 * self.dz)
-            .collect();
-        let z2_grid: Vec<f64> = (0..self.grid_size)
-            .map(|i| self.z2_min + i as f64 * self.dz)
-            .collect();
-
+        // Only the open chamber 1 ≤ j < i ≤ grid_size-2 is integrated.
+        // The diagonal z₁ = z₂ is where D = 2 coth(0) diverges, so the
+        // stencil would read an infinite drift there and produce NaN every
+        // step; it is a measure-zero line and is excluded from the
+        // support, which acts as an absorbing boundary for the separation
+        // coordinate.
         for _ in 0..steps {
             let mut new_pdf = vec![vec![0.0; self.grid_size]; self.grid_size];
 
             for i in 1..self.grid_size - 1 {
-                for j in 1..self.grid_size - 1 {
-                    let z1 = z1_grid[i];
-                    let z2 = z2_grid[j];
+                for j in 1..i.min(self.grid_size - 1) {
+                    let z1 = self.coordinate(i);
+                    let z2 = self.coordinate(j);
 
-                    // Drift terms: D₁ = 2 coth(z₁ - z₂), D₂ = -D₁
-                    let d = if (z1 - z2).abs() > 1e-12 {
-                        2.0 * coth(z1 - z2)
-                    } else {
-                        0.0 // Regularization at coincidence
+                    // Drift at each of the four cell faces. D = 2 coth
+                    // diverges as ~2/Δ on the diagonal, which is why the
+                    // conservative upwind flux form is required: the naive
+                    // (D_i P_i − D_{i−1} P_{i−1})/dz split leaves the scheme
+                    // unstable whenever |dt/dz²| is comparable to 1/Δ_min.
+                    let d1_left = 2.0 * coth((z1 - 0.5 * self.dz) - z2);
+                    let d1_right = 2.0 * coth((z1 + 0.5 * self.dz) - z2);
+                    let d2_left = 2.0 * coth(z1 - (z2 - 0.5 * self.dz));
+                    let d2_right = 2.0 * coth(z1 - (z2 + 0.5 * self.dz));
+
+                    // Upwind flux F = D·P: the value carried across a face comes from the
+                    // cell the flow originates in (`from_lower` when the drift
+                    // pushes in the positive direction, otherwise
+                    // `from_upper`).
+                    let face_flux = |d: f64, from_lower: f64, from_upper: f64| {
+                        d * if d >= 0.0 { from_lower } else { from_upper }
                     };
-                    let d1 = d;
-                    let d2 = -d;
 
-                    // ∂ₛP = -∂_{z₁}(D₁P) - ∂_{z₂}(D₂P) + ∂²_{z₁}P + ∂²_{z₂}P
-                    // Upwind for drift, central for diffusion
-                    let d_d1p_dz1 = (d1 * pdf[i][j] - d1 * pdf[i - 1][j]) / self.dz;
-                    let d_d2p_dz2 = (d2 * pdf[i][j] - d2 * pdf[i][j - 1]) / self.dz;
+                    let f1_left = face_flux(d1_left, pdf[i - 1][j], pdf[i][j]);
+                    let f1_right = face_flux(d1_right, pdf[i][j], pdf[i + 1][j]);
+                    let f2_left = face_flux(d2_left, pdf[i][j - 1], pdf[i][j]);
+                    let f2_right = face_flux(d2_right, pdf[i][j], pdf[i][j + 1]);
 
-                    let d2p_dz12 = (pdf[i + 1][j] - 2.0 * pdf[i][j] + pdf[i - 1][j])
-                        / (self.dz * self.dz);
-                    let d2p_dz22 = (pdf[i][j + 1] - 2.0 * pdf[i][j] + pdf[i][j - 1])
-                        / (self.dz * self.dz);
+                    let d_d1p_dz1 = (f1_right - f1_left) / self.dz;
+                    let d_d2p_dz2 = (f2_right - f2_left) / self.dz;
 
-                    new_pdf[i][j] = pdf[i][j]
-                        + self.dt * (-d_d1p_dz1 - d_d2p_dz2 + d2p_dz12 + d2p_dz22);
+                    let d2p_dz12 =
+                        (pdf[i + 1][j] - 2.0 * pdf[i][j] + pdf[i - 1][j]) / (self.dz * self.dz);
+                    let d2p_dz22 =
+                        (pdf[i][j + 1] - 2.0 * pdf[i][j] + pdf[i][j - 1]) / (self.dz * self.dz);
+
+                    new_pdf[i][j] =
+                        pdf[i][j] + self.dt * (-d_d1p_dz1 - d_d2p_dz2 + d2p_dz12 + d2p_dz22);
                 }
             }
 
-            // Reflecting boundaries
+            // Reflecting boundaries on both coordinates
             for row in &mut new_pdf {
                 row[0] = row[1];
                 row[self.grid_size - 1] = row[self.grid_size - 2];
@@ -647,14 +719,29 @@ impl FokkerPlanck2D {
                 new_pdf[self.grid_size - 1][i] = new_pdf[self.grid_size - 2][i];
             }
 
-            // Enforce z₁ ≥ z₂ (physical region)
+            // The forbidden chamber z₁ < z₂ (i < j) is never integrated above;
+            // clear it explicitly so a custom initial condition cannot leak
+            // probability across the diagonal.
             for (i, row) in new_pdf.iter_mut().enumerate() {
-                for v in row.iter_mut().skip(i) {
+                for v in row.iter_mut().skip(i + 1) {
                     *v = 0.0;
                 }
             }
 
-            // Renormalize
+            // A robust positivity floor: with the strongest drift on the grid
+            // the explicit update can still dip slightly negative in a few
+            // cells. Clamping to zero keeps the density interpretable as a
+            // probability; the mass it removes is restored by the
+            // renormalization below.
+            for row in &mut new_pdf {
+                for v in row.iter_mut() {
+                    if !v.is_finite() || *v < 0.0 {
+                        *v = 0.0;
+                    }
+                }
+            }
+
+            // Renormalize over the ordered chamber only.
             let sum: f64 = new_pdf.iter().flatten().sum::<f64>() * self.dz * self.dz;
             if sum > 0.0 {
                 for row in &mut new_pdf {
@@ -672,15 +759,21 @@ impl FokkerPlanck2D {
         (time_steps, history)
     }
 
-    /// Initial condition: delta function at (z₁, z₂) = (0, 0) approximated as narrow Gaussian
+    /// Initial condition: delta one grid step off the diagonal at
+    /// (z₁, z₂) = (+dz, 0), the closest admissible point to the coincident
+    /// short-time DMPK starting configuration. Placing it exactly on the
+    /// diagonal would put the initial mass where the drift diverges.
     fn initial_delta(&self) -> Vec<Vec<f64>> {
         let mut pdf = vec![vec![0.0; self.grid_size]; self.grid_size];
-        let c1 = ((0.0 - self.z1_min) / self.dz).round() as usize;
-        let c2 = ((0.0 - self.z2_min) / self.dz).round() as usize;
-        let c1 = c1.clamp(0, self.grid_size - 1);
-        let c2 = c2.clamp(0, self.grid_size - 1);
-        pdf[c1][c2] = 1.0 / (self.dz * self.dz);
+        let center = ((0.0 + self.half_width) / self.dz).round() as usize;
+        let center = center.clamp(1, self.grid_size - 2);
+        pdf[center + 1][center] = 1.0 / (self.dz * self.dz);
         pdf
+    }
+
+    /// Grid spacing in both coordinates, for normalizing integrated PDFs.
+    pub fn grid_step(&self) -> f64 {
+        self.dz
     }
 
     /// Extracts marginal PDF for z₁ (integrating over z₂)
@@ -697,23 +790,19 @@ impl FokkerPlanck2D {
             .collect()
     }
 
-    /// Computes the difference Δ = z₁ - z₂ from the joint PDF
+    /// Histogram of the gap Δ = z₁ - z₂, restricted to the ordered chamber
+    /// where Δ ≥ 0. Bin `b` covers Δ ∈ [b·dz, (b+1)·dz), so the first gap
+    /// bin is centred on the diagonal.
     pub fn gap_distribution(&self, pdf: &[Vec<f64>]) -> Vec<f64> {
-        let max_gap = self.z1_max - self.z2_min;
         let gap_bins = self.grid_size;
-        let dgap = max_gap / gap_bins as f64;
+        let dgap = self.dz;
         let mut gap_pdf = vec![0.0; gap_bins];
 
         for (i, row) in pdf.iter().enumerate() {
-            for (j, &val) in row.iter().enumerate() {
-                if i < j {
-                    // z₁ ≥ z₂ region
-                    let gap = (i - j) as f64 * self.dz;
-                    let bin = (gap / dgap).floor() as usize;
-                    if bin < gap_bins {
-                        gap_pdf[bin] += val;
-                    }
-                }
+            for (j, &val) in row.iter().enumerate().take(i + 1) {
+                // Ordered chamber only: i ≥ j, so Δ = (i - j) dz ≥ 0.
+                let bin = i - j;
+                gap_pdf[bin] += val;
             }
         }
 
@@ -737,7 +826,10 @@ pub mod diagnostics {
     pub fn purification_time_weak(params: &MonitoredCircuitParams) -> f64 {
         let spec = lyapunov_spectrum_weak(params);
         // Smallest (most negative) exponent dominates late-time purification
-        let lambda_min = *spec.iter().min_by(|a, b| a.partial_cmp(b).unwrap()).unwrap_or(&0.0);
+        let lambda_min = *spec
+            .iter()
+            .min_by(|a, b| a.partial_cmp(b).unwrap())
+            .unwrap_or(&0.0);
         if lambda_min < 0.0 {
             -1.0 / lambda_min
         } else {
@@ -745,11 +837,55 @@ pub mod diagnostics {
         }
     }
 
-    /// Entanglement entropy at steady state for weak measurements
-    /// S = ∑ log(1 + e^{2λₙt}) ≈ (N/2) log(1 + e^{2λₘₑ𝒹t}) for large t
+    /// Rényi entropy of the reduced density matrix for weakly monitored
+    /// circuits, from the uniform short-time ansatz for the singular-value
+    /// density (Eq. 138 of arXiv:2312.09216):
+    ///
+    /// S̄_α(t) = (1/(1-α)) log [ (1/α) (2/(Γt))^{1-α} sinh(α N Γ t/2) / sinh(N Γ t/2)^α ]
+    ///
+    /// The ansatz holds in the window 1/N ≪ Γt ≪ 1. It grows from
+    /// S̄_α ≈ log N at Γt ≪ 1/N (the Page value) and is reset towards O(1) as
+    /// Γt approaches 1, which is the purification of the whole system.
+    ///
+    /// Writing x = NΓt/2, the von Neumann limit is the regular expression
+    /// S̄₁(t) = 1 + log(2/(Γt)) − x coth x + log sinh x, obtained from
+    /// −d(log R)/dα at α = 1 because the prefactor 1/(1-α) degenerates there.
+    pub fn renyi_entropy_weak_measurements(
+        params: &MonitoredCircuitParams,
+        t: f64,
+        alpha: f64,
+    ) -> f64 {
+        let n = params.n as f64;
+        let gamma_t = params.gamma * t;
+        if gamma_t <= 0.0 || n <= 0.0 {
+            return 0.0;
+        }
+
+        // sinh(x) saturates near x = 710; the ratio of two saturated
+        // hyperbolics is finite (1) but inf/inf = NaN if both are unclamped.
+        let x = (n * gamma_t / 2.0).min(700.0);
+
+        if (alpha - 1.0).abs() < 1e-12 {
+            return 1.0 + (2.0 / gamma_t).ln() - x * coth(x) + x.sinh().ln();
+        }
+
+        let numerator = (alpha * x).min(700.0).sinh();
+        let denominator = x.sinh().powf(alpha);
+        if numerator <= 0.0 || denominator <= 0.0 {
+            return 0.0;
+        }
+
+        let ratio = (1.0 / alpha) * (2.0 / gamma_t).powf(1.0 - alpha) * numerator / denominator;
+        if ratio <= 0.0 {
+            return 0.0;
+        }
+        ratio.ln() / (1.0 - alpha)
+    }
+
+    /// Von Neumann entropy of the weakly monitored reduced density matrix:
+    /// the `alpha = 1` limit of [`Self::renyi_entropy_weak_measurements`].
     pub fn steady_state_entropy_weak(params: &MonitoredCircuitParams, t: f64) -> f64 {
-        let spec = lyapunov_spectrum_weak(params);
-        spec.iter().map(|&lam| (1.0 + (2.0 * lam * t).exp()).ln()).sum()
+        renyi_entropy_weak_measurements(params, t, 1.0)
     }
 
     /// Entanglement entropy scaling near the phase transition
@@ -946,25 +1082,26 @@ mod tests {
         let wire = DMPKWire::unitary(10, 1.0);
         let xi = wire.localization_length();
         // γ₁ = 1.5, so ξ = 1/1.5 = 2/3
-        assert!((xi - 2.0/3.0).abs() < 1e-10);
+        assert!((xi - 2.0 / 3.0).abs() < 1e-10);
     }
 
     #[test]
     fn test_fokker_planck_2d() {
-        let solver = FokkerPlanck2D::new(-2.0, 2.0, -2.0, 20);
+        let solver = FokkerPlanck2D::new(2.0, 20);
         let (times, history) = solver.solve(0.1, None);
         assert!(!times.is_empty());
         assert_eq!(history.len(), times.len());
         // Check PDF normalization
         for pdf in &history {
-            let sum: f64 = pdf.iter().flatten().sum::<f64>() * solver.dz * solver.dz;
+            let sum: f64 =
+                pdf.iter().flatten().sum::<f64>() * solver.grid_step() * solver.grid_step();
             assert!((sum - 1.0).abs() < 1e-2);
         }
     }
 
     #[test]
     fn test_fokker_planck_2d_marginals() {
-        let solver = FokkerPlanck2D::new(-2.0, 2.0, -2.0, 20);
+        let solver = FokkerPlanck2D::new(2.0, 20);
         let (_, history) = solver.solve(0.05, None);
         let final_pdf = &history.last().unwrap();
         let marg1 = solver.marginal_z1(final_pdf);
@@ -972,10 +1109,38 @@ mod tests {
         assert_eq!(marg1.len(), 20);
         assert_eq!(marg2.len(), 20);
         // Both marginals should be normalized
-        let sum1: f64 = marg1.iter().sum::<f64>() * solver.dz;
-        let sum2: f64 = marg2.iter().sum::<f64>() * solver.dz;
+        let sum1: f64 = marg1.iter().sum::<f64>() * solver.grid_step();
+        let sum2: f64 = marg2.iter().sum::<f64>() * solver.grid_step();
         assert!((sum1 - 1.0).abs() < 1e-2);
         assert!((sum2 - 1.0).abs() < 1e-2);
+    }
+
+    #[test]
+    fn test_fokker_planck_2d_stays_in_the_ordered_chamber() {
+        let solver = FokkerPlanck2D::new(2.0, 16);
+        let (_, history) = solver.solve(0.05, None);
+        for (step, pdf) in history.iter().enumerate() {
+            for (i, row) in pdf.iter().enumerate() {
+                // The forbidden chamber i < j must stay empty at every step.
+                for value in row.iter().skip(i + 1) {
+                    assert_eq!(
+                        *value, 0.0,
+                        "probability leaked into the forbidden chamber at step {step}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_fokker_planck_2d_gap_distribution() {
+        let solver = FokkerPlanck2D::new(2.0, 16);
+        let (_, history) = solver.solve(0.05, None);
+        let gap = solver.gap_distribution(history.last().unwrap());
+        assert_eq!(gap.len(), 16);
+        // The gap is a normalized density on Δ ≥ 0.
+        let sum: f64 = gap.iter().sum::<f64>() * solver.grid_step();
+        assert!((sum - 1.0).abs() < 1e-2, "gap density normalized to {sum}");
     }
 
     #[test]
