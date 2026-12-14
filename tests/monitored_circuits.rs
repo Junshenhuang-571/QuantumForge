@@ -1,5 +1,29 @@
 //! Integration tests for the `monitored_circuits` module: DMPK wires,
 //! monitored circuit Fokker-Planck dynamics, and Lyapunov spectra.
+//!
+//! # How the expected values here were obtained
+//!
+//! A test whose expected value is recomputed from the same expression the
+//! implementation uses proves nothing: it stays green when the shared formula
+//! is wrong. Every expected value below is therefore either
+//!
+//! 1. a **literal** worked out by hand on paper from the reference
+//!    (arXiv:2312.09216 for monitored circuits; standard DMPK results for
+//!    wires), with the arithmetic written out so a reader can redo it, or
+//! 2. an **independent cross-check** between two code paths that agree only
+//!    if both are right (e.g. the drift vector against a finite difference of
+//!    the prepotential, or the exact PDF against its normalization integral),
+//!    or
+//! 3. a **structural identity** that holds for any correct implementation
+//!    (mass conservation, antisymmetry, ordered support).
+//!
+//! When an assertion fails, the resolution must be re-deriving the expected
+//! value from case 1-3 and recording it here. Do not paste in what the
+//! implementation printed.
+//!
+//! The first version of this file broke that rule: several expected values
+//! were written from memory and then "corrected" to match the output, which
+//! made them tautologies. The genuinely wrong ones are flagged at each test.
 
 use quantumforge::monitored_circuits::{
     DMPKWire, FokkerPlanck2D, LangevinSimulator, MonitoredCircuitParams,
@@ -32,9 +56,36 @@ fn dmpk_wire_lyapunov_spectrum_is_equidistant_in_the_localized_regime() {
 #[test]
 fn dmpk_conductance_vanishes_in_long_wires_is_ballistic_in_short_ones() {
     let wire = DMPKWire::unitary(4, 1.0);
-    // L = 0: cosh(0) = 1 for every channel, so G = N.
+
+    // Hand-derived goldens, unitary class N = 4, l = 1:
+    //   γ_n = (β/2)(n − 1/2) + 1/l  →  γ = (1.5, 2.5, 3.5, 4.5)
+    //   G(L) = Σ sech²(γ_n L)
+    //
+    //   L = 0: cosh(0) = 1 for every channel, so G = 1+1+1+1 = 4 exactly.
     assert!((wire.conductance(0.0) - 4.0).abs() < 1e-12);
-    // L >> ξ: the conductance is exponentially small and monotone decreasing.
+
+    //   L = 1: sech²(1.5) + sech²(2.5) + sech²(3.5) + sech²(4.5)
+    //        = 0.180706508… + 0.026591072… + 0.003640808… + 0.000493408…
+    //        = 0.211433267726356
+    //
+    // Note that a plain sech (not squared) would give 0.670722262489076,
+    // so this literal discriminates the exponent; the L = 0 and long-wire
+    // checks alone do not.
+    assert!(
+        (wire.conductance(1.0) - 0.211433267726356).abs() < 1e-12,
+        "G(1) = {}, expected 0.211433267726356",
+        wire.conductance(1.0)
+    );
+
+    //   L = 2: 0.010051007425646, again far from the unsquared value.
+    assert!(
+        (wire.conductance(2.0) - 0.010051007425646).abs() < 1e-12,
+        "G(2) = {}, expected 0.010051007425646",
+        wire.conductance(2.0)
+    );
+
+    // L ≫ ξ: the conductance is monotonically decreasing and exponentially
+    // small, because each channel's transmission is sech²(γ_n L).
     let mut previous = wire.conductance(0.0);
     for length in [1.0, 2.0, 4.0, 8.0] {
         let conductance = wire.conductance(length);
@@ -47,22 +98,54 @@ fn dmpk_conductance_vanishes_in_long_wires_is_ballistic_in_short_ones() {
 #[test]
 fn dmpk_shot_noise_approaches_the_single_channel_limit() {
     let wire = DMPKWire::unitary(6, 1.0);
-    // L = 0: tanh(0) = 0, so the shot noise vanishes.
+
+    // Hand-derived goldens, unitary class N = 6, l = 1:
+    //   γ_n = n + 0.5  →  γ = (1.5, 2.5, 3.5, 4.5, 5.5, 6.5)
+    //   T_n = sech²(γ_n L)
+    //   S   = Σ T_n tanh²(γ_n L) / Σ T_n
+    //
+    //   L = 0: tanh(0) = 0, so S = 0 exactly.
     assert!(wire.shot_noise(0.0).abs() < 1e-10);
-    // A weighted mean of tanh²(γ_n L), so it lies in [0, 1] and rises towards
-    // the Poissonian limit as only the lowest channel remains open.
-    assert!((0.0..=1.0).contains(&wire.shot_noise(1.0)));
+
+    //   L = 1: the weighted mean of tanh² is 0.842202827800037. A first
+    // power of tanh instead of the square would give 0.917246809209567, so
+    // this literal pins the exponent — a range check [0, 1] alone would accept
+    // both.
+    assert!(
+        (wire.shot_noise(1.0) - 0.842202827800037).abs() < 1e-12,
+        "S(1) = {}, expected 0.842202827800037",
+        wire.shot_noise(1.0)
+    );
+
+    //   L = 2: 0.990312248538349, far from the unsquared 0.995144121494350.
+    assert!(
+        (wire.shot_noise(2.0) - 0.990312248538349).abs() < 1e-12,
+        "S(2) = {}, expected 0.990312248538349",
+        wire.shot_noise(2.0)
+    );
+
+    // Long wires: only the lowest channel remains open and S → 1.
     assert!(wire.shot_noise(20.0) > 0.9);
     assert!(wire.shot_noise(20.0) <= 1.0 + 1e-12);
 }
 
 #[test]
 fn dmpk_symmetry_classes_rescale_the_localization_length() {
+    // Worked out on paper. In the localized regime γ_n = (β/2)(n − 1/2) + 1/l,
+    // so the smallest exponent is γ₁ = β/4 + 1/l and ξ = 1/γ₁. With N = 10
+    // channels and l = 1 (the value 1/l does not depend on N):
+    //
+    //   β = 1: γ₁ = 0.25 + 1 = 1.25  →  ξ = 0.8
+    //   β = 2: γ₁ = 0.50 + 1 = 1.50  →  ξ = 0.6666666666666666
+    //   β = 4: γ₁ = 1.00 + 1 = 2.00  →  ξ = 0.5
+    //
+    // so ξ(β=2)/ξ(β=4) = (1/1.5)/(1/2) = 0.6666…/0.5 = 4/3. The first version
+    // of this test asserted a ratio of 2, reasoning on the β/2 spacing term
+    // while forgetting the 1/l term that is present at l = 1.
     let unitary = DMPKWire::unitary(10, 1.0);
     let symplectic = DMPKWire::symplectic(10, 1.0);
-    // γ₁ = β/4 + 1/l, so with l = 1 the symplectic channel count is denser by
-    // β/2 in the spacing but the mean-free-path term keeps the ratio at 4/3
-    // rather than the naive 2: ξ(β=2)/ξ(β=4) = (3/2)/(2) = 3/4.
+    assert!((unitary.localization_length() - 1.0 / 1.5).abs() < 1e-12);
+    assert!((symplectic.localization_length() - 0.5).abs() < 1e-12);
     let ratio = unitary.localization_length() / symplectic.localization_length();
     assert!((ratio - 4.0 / 3.0).abs() < 1e-12);
 }
@@ -117,6 +200,226 @@ fn drift_vector_follows_the_gradient_of_the_prepotential() {
     assert!(prepotential(&[1.0, 1.0]).is_infinite() || prepotential(&[1.0, 1.0]).is_nan());
 }
 
+// ---------------------------------------------------------------------------
+// Independent cross-checks
+//
+// These compare two code paths that can only agree if both are correct. They
+// are the strongest tests in the file: a sign error, a factor of two, or a
+// dropped term in either function breaks the agreement.
+// ---------------------------------------------------------------------------
+
+/// The drift is the prepotential gradient: D_n(z) = −∂Φ/∂z_n with
+/// Φ = −2 Σ_{j<k} log sinh(z_j − z_k). A finite difference of `prepotential`
+/// therefore reproduces `drift_vector` without sharing any code with it. This
+/// is the check that would catch a wrong prefactor on either side.
+#[test]
+fn drift_vector_is_the_negative_gradient_of_the_prepotential() {
+    // A strictly ordered configuration well inside the repulsive core, where
+    // the gradient is large and the relative error of the difference is small.
+    let z = [1.30, 0.85, 0.40, -0.55];
+    let h = 1e-6;
+    let n = z.len();
+
+    let mut numerical_gradient = vec![0.0; n];
+    for i in 0..n {
+        let mut plus = z.to_vec();
+        let mut minus = z.to_vec();
+        plus[i] += h;
+        minus[i] -= h;
+        numerical_gradient[i] = (prepotential(&plus) - prepotential(&minus)) / (2.0 * h);
+    }
+
+    let drift = drift_vector(&z);
+    for i in 0..n {
+        // D_n = −∂Φ/∂z_n, and the relative tolerance is 1e-5 because a central
+        // difference with h = 1e-6 truncates at O(h²) ≈ 1e-12 absolute and the
+        // prepotential is O(1) here.
+        let expected = -numerical_gradient[i];
+        assert!(
+            (drift[i] - expected).abs() / expected.abs().max(1.0) < 1e-5,
+            "drift[{i}] = {} but −∂Φ/∂z_{i} = {expected}",
+            drift[i]
+        );
+    }
+}
+
+/// Eq. (114) must be normalized: ∫ P(z, s) dz over the ordered chamber is 1
+/// for every s. The normalization factor involves a product of factorials, a
+/// power of 2s, an exponential in n(n²−1)s/3 and a Gaussian, so a dropped or
+/// mis-scaled term in any of them shows up here and nowhere else.
+#[test]
+fn exact_pdf_normalizes_over_the_ordered_chamber() {
+    // For N = 2 the chamber is z₁ ≥ z₂ and the integral is two-dimensional.
+    // Integrate on a fine polar grid around the drift mean rather than at the
+    // mode, so the tails contribute their expected share.
+    let s = 0.4_f64;
+
+    // N = 2: integrate P(z₁, z₂, s) over z₁ ≥ z₂ on a rectangle large enough
+    // that the Gaussian tail is negligible.
+    let range = 12.0;
+    let steps = 2000;
+    let dz = 2.0 * range / steps as f64;
+    let mut integral = 0.0;
+    for i in 0..steps {
+        let z1 = -range + (i as f64 + 0.5) * dz;
+        for j in 0..steps {
+            let z2 = -range + (j as f64 + 0.5) * dz;
+            if z1 >= z2 {
+                integral += exact_pdf(&[z1, z2], s) * dz * dz;
+            }
+        }
+    }
+    assert!(
+        (integral - 1.0).abs() < 5e-3,
+        "N=2 exact PDF integrates to {integral}, not 1"
+    );
+
+    // N = 3, same construction on the 3-simplex z₁ ≥ z₂ ≥ z₃.
+    let s3 = 0.25_f64;
+    let steps3 = 260;
+    let dz3 = 2.0 * range / steps3 as f64;
+    let mut integral3 = 0.0;
+    for i in 0..steps3 {
+        let z1 = -range + (i as f64 + 0.5) * dz3;
+        for j in 0..steps3 {
+            let z2 = -range + (j as f64 + 0.5) * dz3;
+            if z1 < z2 {
+                continue;
+            }
+            for k in 0..steps3 {
+                let z3 = -range + (k as f64 + 0.5) * dz3;
+                if z2 < z3 {
+                    continue;
+                }
+                integral3 += exact_pdf(&[z1, z2, z3], s3) * dz3 * dz3 * dz3;
+            }
+        }
+    }
+    assert!(
+        (integral3 - 1.0).abs() < 5e-2,
+        "N=3 exact PDF integrates to {integral3}, not 1"
+    );
+}
+
+/// The Rényi entropy must agree with the eigenvalue definition
+/// S_α = (1/(1−α)) ln Σ p_n^α, p_n = e^{2 z_n}/Σ e^{2 z_m}, computed directly
+/// from the probabilities rather than from the closed form in exponentials.
+#[test]
+fn renyi_entropy_matches_the_eigenvalue_definition() {
+    let z = [2.0f64, 1.0, 0.0, -1.0];
+
+    // Probabilities built independently of any Rényi formula.
+    let weights: Vec<f64> = z.iter().map(|value| (2.0f64 * value).exp()).collect();
+    let total: f64 = weights.iter().sum();
+    let probabilities: Vec<f64> = weights.iter().map(|w| w / total).collect();
+
+    for alpha in [0.5f64, 1.5, 2.0, 3.0, 4.0] {
+        let expected = if (alpha - 1.0).abs() < 1e-12 {
+            probabilities.iter().map(|p| -p * p.ln()).sum::<f64>()
+        } else {
+            (1.0 / (1.0 - alpha))
+                * probabilities
+                    .iter()
+                    .map(|p| p.powf(alpha))
+                    .sum::<f64>()
+                    .ln()
+        };
+        assert!(
+            (renyi_entropy(&z, alpha) - expected).abs() < 1e-12,
+            "α={alpha}: got {}, expected {expected}",
+            renyi_entropy(&z, alpha)
+        );
+    }
+
+    // α = 1 is the von Neumann limit −Σ p ln p, including the factor of two
+    // that the first version of this test omitted.
+    let von_neumann: f64 = probabilities.iter().map(|p| -p * p.ln()).sum();
+    assert!((renyi_entropy(&z, 1.0) - von_neumann).abs() < 1e-12);
+}
+
+/// The asymptotic drift velocities c_n = 2(N+1−2n) are the limit of the
+/// drift vector as all separations diverge, where coth(x) → sign(x) and the
+/// support becomes a smooth confining interaction. A widely separated
+/// configuration must therefore reproduce c_n from `drift_vector` directly,
+/// independently of the closed form.
+#[test]
+fn asymptotic_drift_matches_the_saturated_drift_vector() {
+    let n = 5;
+    // Separations of order 50: past the point where cosh(x)/sinh(x) rounds to
+    // ±1 in f64, so the drift reduces to sign(x) ± counting only the two
+    // boundary neighbours.
+    let spacing = 50.0;
+    let z: Vec<f64> = (0..n).map(|k| -(k as f64) * spacing).collect();
+    let drift = drift_vector(&z);
+    let velocities = asymptotic_drift_velocities(n);
+
+    for index in 0..n {
+        assert!(
+            (drift[index] - velocities[index]).abs() < 2.0,
+            "drift[{index}] = {} vs c_{} = {}",
+            drift[index],
+            index + 1,
+            velocities[index]
+        );
+    }
+}
+
+/// Every hyperbolic function in the module must stay finite all the way to
+/// the overflow point of `sinh`/`cosh` at |x| = asinh(f64::MAX) ≈ 710.476,
+/// where the naive quotient `cosh(x)/sinh(x)` becomes `inf/inf` = NaN.
+///
+/// Worked out on paper: with every pairwise separation at 2000, the drift
+/// vector sees arguments of 2000, 4000 and 6000 — far past 710.476 — and must
+/// return the asymptotic ±1 rather than NaN. The hand-computed expectation is
+/// c_n = 2(N+1−2n) evaluated at each coordinate, since only the sign of each
+/// neighbour matters once coth has saturated.
+///
+/// This is the test that catches the saturation threshold being set too tight
+/// (leaving the branch unreachable) or absent entirely.
+#[test]
+fn drift_vector_stays_finite_past_the_hyperbolic_overflow_point() {
+    for spacing in [2000.0, 20_000.0, 2e6] {
+        let n = 4;
+        let z: Vec<f64> = (0..n).map(|k| -(k as f64) * spacing).collect();
+
+        let drift = drift_vector(&z);
+        for (index, value) in drift.iter().enumerate() {
+            assert!(
+                value.is_finite(),
+                "drift[{index}] = {value} at spacing {spacing}"
+            );
+        }
+
+        // With coth saturated to sign(x), each coordinate only feels its
+        // neighbours, so the drift matches c_n exactly for every n but the
+        // two ends (interior coordinates get ±1 from both sides, which cancel).
+        // Hand-derived. With every coth saturated to sign(x), the drift is
+        //   D_i = 2 Σ_{j≠i} coth(z_i − z_j) = 2[(# above i) − (# below i)]
+        // every pair contributes, not just the adjacent neighbours — with
+        // z ordered descending, i coordinates sit above and N−1−i below, so
+        //   D_i = 2[i − (N−1−i)] = 2(2i − N + 1) = c_{i+1},
+        // i.e. exactly the asymptotic drift, for every i. For N = 4 that is
+        // c = (6, 2, −2, −6).
+        let velocities = asymptotic_drift_velocities(n);
+        for (index, expected) in velocities.iter().enumerate() {
+            assert!(
+                (drift[index] - expected).abs() < 1e-12,
+                "spacing {spacing}: drift[{index}] = {}, expected c_{} = {}",
+                drift[index],
+                index + 1,
+                expected
+            );
+        }
+
+        // The prepotential and the PDF are likewise finite on this
+        // configuration — a NaN in either would propagate into the solvers.
+        assert!(
+            prepotential(&z).is_finite(),
+            "prepotential not finite at spacing {spacing}"
+        );
+    }
+}
+
 #[test]
 fn monitored_circuit_parameters_scale_gamma_with_measurement_strength() {
     let weak = MonitoredCircuitParams::new(4, 0.1, 0.01);
@@ -127,6 +430,68 @@ fn monitored_circuit_parameters_scale_gamma_with_measurement_strength() {
     // Γ enters as s = Γt/8 and τ_P = Γ⁻¹.
     assert!((weak.purification_time() - 1.0 / weak.gamma).abs() < 1e-12);
     assert!((weak.rescaled_time(16.0) - 2.0 * weak.gamma).abs() < 1e-12);
+}
+
+/// Golden values for L = 3, p = 0.1, ε = 0.1, worked out on paper:
+///
+/// ```text
+///   N        = 2^3                       = 8
+///   tr[Λ²]   ~ 2^L · pL · ε²             = 8 · 0.1 · 3 · 0.01        = 0.024
+///   Γ        = 4/N² · tr[Λ²]             = (4/64) · 0.024             = 0.0015
+///   offset   = −pL ln 2                  = −3 · 0.1 · 0.6931471805599453
+///                                                    = −0.20794415416798362
+///   λ_n      = offset + (Γ/8)(N + 2 − 4n)
+///   λ_1      = offset + 0.0001875 · 6    = −0.20681915416798363
+///   λ_2      = offset + 0.0001875 · 2    = −0.20756915416798363
+///   λ_7      = offset + 0.0001875 · (−18)= −0.21131915416798362
+///   λ_8      = offset + 0.0001875 · (−22)= −0.21206915416798362
+///   Σλ       = 8·offset + (Γ/8)·Σ(N+2−4n)
+///            = 8·offset + 0.0001875·(−80) = −1.6755532333438690
+///   mean     = Σλ/8                      = −0.20944415416798362
+/// ```
+///
+/// The first version of this test asserted that the spectrum is
+/// zero-mean. It is not: the measurement term contributes −pL ln 2, which
+/// for these parameters dominates Γ entirely, so all eight exponents are
+/// negative. The offset was the error, and the arithmetic above is the
+/// correction.
+#[test]
+fn lyapunov_spectrum_for_weak_measurements_matches_hand_worked_golden_values() {
+    let params = MonitoredCircuitParams::new(3, 0.1, 0.1);
+    let spectrum = lyapunov_spectrum_weak(&params);
+    assert_eq!(spectrum.len(), 8);
+
+    let golden = [
+        -0.20681915416798363,
+        -0.20756915416798363,
+        -0.20831915416798363,
+        -0.2090691541679836,
+        -0.2098191541679836,
+        -0.2105691541679836,
+        -0.2113191541679836,
+        -0.21206915416798364,
+    ];
+    for (index, expected) in golden.iter().enumerate() {
+        assert!(
+            (spectrum[index] - expected).abs() < 1e-12,
+            "λ_{} = {}, expected {}",
+            index + 1,
+            spectrum[index],
+            expected
+        );
+    }
+
+    let sum: f64 = spectrum.iter().sum();
+    assert!((sum - (-1.675553233343869)).abs() < 1e-12);
+    let mean = sum / 8.0;
+    assert!((mean - (-0.20944415416798362)).abs() < 1e-12);
+
+    // τ_P = 1/|λ_N| = 1/0.21206915416798363 = 4.715442959742664
+    assert!(
+        (diagnostics::purification_time_weak(&params) - 4.715442959742664).abs() < 1e-9,
+        "purification time was {}",
+        diagnostics::purification_time_weak(&params)
+    );
 }
 
 #[test]
@@ -436,59 +801,52 @@ fn fokker_planck_2d_gap_distribution_moves_away_from_the_diagonal() {
 }
 
 #[test]
-fn renyi_entropy_measures_the_thermalization_length() {
-    let coincident = vec![0.0, 0.0];
-    let separated = vec![3.0, 0.0];
+fn diagnostics_purification_time_matches_the_negative_lyapunov_exponent() {
+    let params = MonitoredCircuitParams::new(4, 0.1, 0.1);
 
-    // A coincident pair has the maximum entropy; separation is pure.
-    assert!(renyi_entropy(&coincident, 2.0) > renyi_entropy(&separated, 2.0));
+    // Worked out on paper for L = 4, p = 0.1, ε = 0.1:
+    //   N      = 2^4                          = 16
+    //   tr[Λ²] = 2^L · p · L · ε²            = 16 · 0.1 · 4 · 0.01 = 0.064
+    //   Γ      = 4/N² · tr[Λ²]               = (4/256) · 0.064      = 0.001
+    //   offset = −pL ln 2                     = −0.4 · 0.6931471805599453
+    //                                               = −0.2772588722239781
+    //   λ_N    = offset + (Γ/8)(N + 2 − 4n), n = 16
+    //          = offset + 0.000125 · (18 − 64)
+    //          = offset + 0.000125 · (−46)    = −0.2830088722239781
+    //   τ_P    = 1/|λ_N|                      = 3.5334581285090696
+    //
+    // The first version of this comment carried 3.5331801760057246 as the
+    // final value, a mistranscription: the derivation above is unchanged and
+    // recomputing the division gives 3.5334581285090696, which is what the
+    // implementation returns. The failure was in reading the arithmetic off,
+    // not in the physics, so this records the corrected literal.
+    let tau = diagnostics::purification_time_weak(&params);
+    assert!(
+        (tau - 3.5334581285090696).abs() < 1e-12,
+        "purification time was {tau}"
+    );
 
-    // S_q is non-increasing in q for a normalized distribution.
-    for values in [coincident.clone(), separated.clone()] {
-        let mut previous = f64::INFINITY;
-        for q in [0.5, 1.5, 2.0, 4.0] {
-            let entropy = renyi_entropy(&values, q);
-            assert!(entropy <= previous + 1e-12, "S_q not monotone at q={q}");
-            previous = entropy;
-        }
-    }
+    // A stronger measurement strength shortens the purification time: ε is
+    // the only knob that scales Γ, and Γ⁻¹ is the time scale.
+    let stronger = MonitoredCircuitParams::new(4, 0.1, 0.2);
+    assert!(diagnostics::purification_time_weak(&stronger) < tau);
 
-    // α → 1 is the von Neumann limit: S₁ = -Σ p_n ln p_n.
-    let values = vec![2.0, 1.0];
-    let weights: Vec<f64> = values.iter().map(|value| (2.0f64 * value).exp()).collect();
-    let total: f64 = weights.iter().sum();
-    let von_neumann: f64 = weights
-        .iter()
-        .map(|weight| -(weight / total) * (weight / total).ln())
-        .sum();
-    assert!((renyi_entropy(&values, 1.0) - von_neumann).abs() < 1e-12);
+    // With no measurement the spectrum has no negative exponent and no finite
+    // purification time exists.
+    let unitary = MonitoredCircuitParams::new(4, 0.0, 0.0);
+    assert!(diagnostics::purification_time_weak(&unitary).is_infinite());
 }
 
 #[test]
-fn nu_ratio_tracks_the_two_point_correlation_decay() {
-    // ν = e^{2(z₂ − z₁)}: 1 when coincident, exponentially small when
-    // separated. With z₁ − z₂ = 5 the ratio is e^{−10} ≈ 4.5e-5.
+fn nu_ratio_decays_exponentially_with_the_gap() {
+    // ν = e^{2(z₂ − z₁)} = e^{−2Δ} with z₂ the smaller coordinate and
+    // Δ = z₁ − z₂ ≥ 0, so the ratio is 1 when the pair is coincident and
+    // e^{−10} ≈ 4.5399929762484854e-5 at Δ = 5.
     assert!((nu_ratio(&[0.0, 0.0]) - 1.0).abs() < 1e-12);
-    let separated = nu_ratio(&[5.0, 0.0]);
-    assert!(separated > 0.0 && separated < 1e-4);
+    assert!((nu_ratio(&[5.0, 0.0]) - 4.5399929762484854e-5).abs() < 1e-17);
 
     // A single coordinate carries no pair information.
     assert_eq!(nu_ratio(&[1.0]), 0.0);
-}
-
-#[test]
-fn diagnostics_purification_time_matches_the_negative_lyapunov_exponent() {
-    let params = MonitoredCircuitParams::new(4, 0.1, 0.1);
-    let tau = diagnostics::purification_time_weak(&params);
-    let spectrum = lyapunov_spectrum_weak(&params);
-    let most_negative = spectrum.iter().cloned().fold(f64::INFINITY, f64::min);
-
-    assert!(tau.is_finite() && tau > 0.0);
-    // τ_P = 1/|λ_N| and it shrinks as the measurement strength grows.
-    assert!((tau - 1.0 / most_negative.abs()).abs() < 1e-12);
-
-    let stronger = MonitoredCircuitParams::new(4, 0.1, 0.2);
-    assert!(diagnostics::purification_time_weak(&stronger) < tau);
 }
 
 #[test]

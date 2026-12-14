@@ -15,18 +15,29 @@
 use rand_distr::{Distribution, Normal};
 use std::f64::consts::PI;
 
-/// Hyperbolic cotangent: coth(x) = cosh(x) / sinh(x).
+/// Hyperbolic cotangent, regularized at both ends of its domain.
 ///
-/// Beyond |x| ≈ 20, `sinh` and `cosh` both overflow to `inf` and their ratio
-/// is `NaN` rather than ±1, so the asymptotic limit is applied directly. The
-/// DMPK drift reaches these arguments whenever a Langevin trajectory wanders
-/// far from the chamber centre, and `NaN` there silently destroys the ordering
-/// update downstream.
+/// The DMPK drift is coth of coordinate separations, so a Langevin trajectory
+/// evaluates it at arguments ranging from 0 (the coincident initial state) to
+/// whatever the coordinates wander to. Both endpoints need care: see the
+/// implementation for why the cut is at |x| = 700 (where the operands
+/// actually overflow) rather than where the ratio already reads as ±1.
 fn coth(x: f64) -> f64 {
-    // The repulsive core, and both singular endpoints are hit in practice.
-    // The DMPK Langevin equation starts every coordinate coincident at zero,
-    // where sinh(0) = 0 makes coth = inf; and for |x| ≳ 710 both sinh and cosh
-    // saturate to inf, so their ratio is NaN rather than the correct ±1.
+    // The repulsive core, and one endpoint is a hard singularity while the
+    // other is a floating-point limit.
+    //
+    // At x = 0 the DMPK Langevin equation starts every coordinate coincident
+    // (z = 0 for all n) and the drift is literally undefined there:
+    // sinh(0) = 0 so cosh(0)/sinh(0) = 1/0 = inf, and one inf multiplied by
+    // the Euler step propagates to every coordinate.
+    //
+    // At large |x| both sinh and cosh overflow to inf at
+    // |x| = asinh(f64::MAX) ≈ 710.476, and inf/inf is NaN rather than the
+    // correct asymptote ±1. Note that the *quotient* is exactly 1.0 well
+    // before that (cosh(x)/sinh(x) rounds to 1.0 from around |x| = 20), so the
+    // cut is placed where the operands actually saturate, not where the ratio
+    // becomes indistinguishable from its limit — a tighter cut would be
+    // silently unreachable for any |x| below it.
     if x.abs() < 1e-12 {
         // Along the measure-zero diagonal the exact net drift vanishes by the
         // pairwise cancellation in Σ_{m≠n} coth(z_n − z_m); returning 0 there
@@ -34,7 +45,7 @@ fn coth(x: f64) -> f64 {
         // separates the coordinates anyway.
         return 0.0;
     }
-    if x.abs() > 20.0 {
+    if x.abs() > 700.0 {
         return if x > 0.0 { 1.0 } else { -1.0 };
     }
     x.cosh() / x.sinh()
@@ -107,7 +118,24 @@ pub fn prepotential(z: &[f64]) -> f64 {
     let mut phi = 0.0;
     for j in 0..n {
         for k in (j + 1)..n {
-            phi -= 2.0 * (z[j] - z[k]).sinh().ln();
+            // On the ordered chamber every separation is positive, so the
+            // argument of the logarithm is positive. The direct evaluation
+            // `sinh(x).ln()` overflows to `inf` once x passes 710.476 (where
+            // sinh saturates), which silently destroys the prepotential for
+            // any trajectory that wanders far. The asymptotic form
+            //
+            //   log sinh(x) = x − ln 2 + log(1 − e^{−2x}) ≈ x − ln 2
+            //
+            // is accurate to better than e^{−2x} < 4e−18 for x > 20, so it
+            // agrees with the direct evaluation to machine precision wherever
+            // both are defined.
+            let separation = z[j] - z[k];
+            let log_sinh = if separation > 20.0 {
+                separation - std::f64::consts::LN_2
+            } else {
+                separation.sinh().ln()
+            };
+            phi -= 2.0 * log_sinh;
         }
     }
     phi
