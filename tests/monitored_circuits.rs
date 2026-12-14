@@ -26,7 +26,7 @@
 //! made them tautologies. The genuinely wrong ones are flagged at each test.
 
 use quantumforge::monitored_circuits::{
-    DMPKWire, FokkerPlanck2D, LangevinSimulator, MonitoredCircuitParams,
+    DMPKWire, FokkerPlanck2D, FokkerPlanckSolver, LangevinSimulator, MonitoredCircuitParams,
     asymptotic_drift_velocities, diagnostics, drift_vector, exact_pdf, extract_lyapunov_exponents,
     improved_long_time_pdf_z1_z2, long_time_pdf, lyapunov_spectrum_projective,
     lyapunov_spectrum_weak, nu_ratio, prepotential, renyi_entropy,
@@ -798,6 +798,68 @@ fn fokker_planck_2d_gap_distribution_moves_away_from_the_diagonal() {
         mean_gap(&early),
         mean_gap(&late)
     );
+}
+
+#[test]
+fn fokker_planck_solver_1d_stays_normalized_positive_and_symmetric() {
+    let solver = FokkerPlanckSolver::new(MonitoredCircuitParams::new(3, 0.1, 0.1), -4.0, 4.0, 81);
+    let history = solver.solve_1d_marginal(2.0, None);
+    assert!(history.len() > 1);
+    let grid_step = solver.grid_step();
+
+    for (index, pdf) in history.iter().enumerate() {
+        // Mass conservation: the total probability is 1 at every step, to
+        // machine precision, once the scheme is stable.
+        let norm: f64 = pdf.iter().sum::<f64>() * grid_step;
+        assert!(
+            (norm - 1.0).abs() < 1e-12,
+            "normalization drifted to {norm} at step {index}"
+        );
+        // A density is never negative.
+        for value in pdf {
+            assert!(
+                value.is_finite() && *value >= 0.0,
+                "invalid density {value} at step {index}"
+            );
+        }
+    }
+
+    // The drift D(z) = 2(N−1) coth(z) is odd in z and the initial delta sits at
+    // the origin, so the solution stays mirror-symmetric about z = 0. This is
+    // a structural property of the operator, independent of whether the
+    // mean-field approximation it uses is a good model of the N-body DMPK
+    // equation (it is not — see the module docs).
+    let final_pdf = history.last().unwrap();
+    let mut asymmetry = 0.0_f64;
+    for i in 0..final_pdf.len() {
+        let j = final_pdf.len() - 1 - i;
+        asymmetry = asymmetry.max((final_pdf[i] - final_pdf[j]).abs());
+    }
+    assert!(asymmetry < 1e-12, "mirror asymmetry {asymmetry}");
+}
+
+/// The 1D solver's stability was the difference between a usable tool and
+/// garbage: with only the diffusive CFL bound the normalization went to −5446
+/// within 166 steps and individual cells reached 1e26. This pins the invariant
+/// that was violated — the drift term must not let the density change sign.
+#[test]
+fn fokker_planck_solver_1d_time_step_respects_the_advective_cfl() {
+    let params = MonitoredCircuitParams::new(3, 0.1, 0.1);
+    let solver = FokkerPlanckSolver::new(params, -4.0, 4.0, 81);
+    let dz = solver.grid_step();
+    let dt = solver.time_step();
+
+    // The mean-field drift at the closest grid point to zero is
+    // D_max = 2(N−1) coth(dz), so the advective CFL demands dt ≤ dz/D_max.
+    let drift_max = 2.0 * (params.n as f64 - 1.0) * (dz.cosh() / dz.sinh());
+    assert!(
+        dt * drift_max <= dz + 1e-15,
+        "advective CFL violated: dt·D_max = {} > dz = {}",
+        dt * drift_max,
+        dz
+    );
+    // And the diffusive CFL.
+    assert!(dt <= 0.5 * dz * dz + 1e-15, "diffusive CFL violated");
 }
 
 #[test]

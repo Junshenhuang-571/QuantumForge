@@ -1,6 +1,6 @@
 //! Validated, typed circuit representation for compiler workflows.
 //!
-//! [`QuantumIr`] is an immutable view of a [`Circuit`] with explicit register
+//! [`QuantumIr`](crate::quantum_ir::QuantumIr) is an immutable view of a [`Circuit`] with explicit register
 //! widths and typed qubit/classical-bit operands. Its constructor validates
 //! operation indices and local operation invariants before exposing the
 //! operation stream. The legacy [`Circuit`] remains the execution and

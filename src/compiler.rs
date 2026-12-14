@@ -1,6 +1,7 @@
 //! Typed compiler entry points and compilation diagnostics.
 //!
-//! The initial pipeline accepts OpenQASM 2.0, validates it into [`QuantumIr`],
+//! The initial pipeline accepts OpenQASM 2.0, validates it into
+//! [`QuantumIr`](crate::quantum_ir::QuantumIr),
 //! and optionally runs the optimizer's supported typed passes. It deliberately
 //! does not claim target lowering or hardware compatibility.
 

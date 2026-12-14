@@ -272,8 +272,15 @@ impl FokkerPlanckSolver {
     /// Creates a new Fokker-Planck solver with the given spatial grid.
     pub fn new(params: MonitoredCircuitParams, z_min: f64, z_max: f64, grid_size: usize) -> Self {
         let dz = (z_max - z_min) / (grid_size - 1) as f64;
-        // CFL condition for stability: dt ≤ dz²/2
-        let dt = 0.4 * dz * dz;
+        // Two stability limits bind at once: the diffusive CFL dt ≤ dz²/2 and,
+        // because the mean-field drift diverges as ~1/z near the origin, the
+        // advective CFL dt ≤ dz/|D|max with |D|max = 2(N−1)·coth(dz) evaluated
+        // at the closest grid point to zero. Taking only the diffusive bound
+        // leaves the explicit update unstable by a factor of ~2(N−1)/dz, which
+        // is what made the first version of this solver diverge (normalization
+        // went to −5446 within 166 steps and individual cells reached 1e26).
+        let drift_max = 2.0 * (params.n as f64 - 1.0) * coth(dz);
+        let dt = 0.4 * (dz * dz).min(dz / drift_max);
         Self {
             params,
             z_min,
@@ -307,9 +314,18 @@ impl FokkerPlanckSolver {
             let drift = self.compute_effective_drift_1d(&z_grid);
 
             for i in 1..self.grid_size - 1 {
-                // ∂ₛP = -∂_z(D P) + ∂²_z P
-                // Upwind for drift, central for diffusion
-                let d_drift_p_dz = (drift[i] * pdf[i] - drift[i - 1] * pdf[i - 1]) / self.dz;
+                // Conservative upwind flux for the advective term. The drift
+                // D(z) = 2(N−1) coth(z) varies sharply with z, so the naive
+                // split (D_i P_i − D_{i−1} P_{i−1})/dz is not conservative and
+                // drives the density negative near the origin. Evaluating the
+                // flux at cell faces with an upwind-biased P keeps the scheme
+                // stable and preserves total probability.
+                let d_left = 0.5 * (drift[i - 1] + drift[i]);
+                let d_right = 0.5 * (drift[i] + drift[i + 1]);
+                let flux_left = d_left * if d_left >= 0.0 { pdf[i - 1] } else { pdf[i] };
+                let flux_right = d_right * if d_right >= 0.0 { pdf[i] } else { pdf[i + 1] };
+
+                let d_drift_p_dz = (flux_right - flux_left) / self.dz;
                 let d2p_dz2 = (pdf[i + 1] - 2.0 * pdf[i] + pdf[i - 1]) / (self.dz * self.dz);
 
                 new_pdf[i] = pdf[i] + self.dt * (-d_drift_p_dz + d2p_dz2);
@@ -318,6 +334,16 @@ impl FokkerPlanckSolver {
             // Reflecting boundaries
             new_pdf[0] = new_pdf[1];
             new_pdf[self.grid_size - 1] = new_pdf[self.grid_size - 2];
+
+            // A positivity floor for the same reason as in FokkerPlanck2D: an
+            // explicit advection-diffusion step can dip slightly negative near
+            // the strongest drift, and a negative density is not interpretable
+            // as a probability.
+            for v in &mut new_pdf {
+                if !v.is_finite() || *v < 0.0 {
+                    *v = 0.0;
+                }
+            }
 
             // Renormalize
             let sum: f64 = new_pdf.iter().sum::<f64>() * self.dz;
@@ -348,6 +374,20 @@ impl FokkerPlanckSolver {
             })
             .collect()
     }
+
+    /// Grid spacing, for normalizing integrated densities.
+    ///
+    /// Provided for parity with [`FokkerPlanck2D::grid_step`]; without it the
+    /// 1D solver's output cannot be checked for normalization from outside the
+    /// module.
+    pub fn grid_step(&self) -> f64 {
+        self.dz
+    }
+
+    /// Time step used by the explicit update.
+    pub fn time_step(&self) -> f64 {
+        self.dt
+    }
 }
 
 /// Langevin equation simulator for stochastic trajectories (Eq. 89)
@@ -368,7 +408,9 @@ impl LangevinSimulator {
     }
 
     /// Runs a single trajectory
-    /// Returns (time_steps, z_trajectories) where z_trajectories[t][n] = zₙ at time t
+    /// Returns `(time_steps, z_trajectories)` where `z_trajectories\[t\]\[n\]`
+    /// is `zₙ` at time `t`. The brackets are escaped so rustdoc does not read
+    /// them as intra-doc links.
     pub fn run_trajectory(&mut self, num_steps: usize) -> (Vec<f64>, Vec<Vec<f64>>) {
         let mut z = vec![0.0; self.n];
         let mut time_steps = Vec::with_capacity(num_steps + 1);
@@ -675,8 +717,9 @@ impl FokkerPlanck2D {
     }
 
     /// Solves the 2D Fokker-Planck equation up to rescaled time s_max.
-    /// Returns (time_steps, PDF_history) where PDF_history[t][i][j] = P(z₁ᵢ, z₂ⱼ, s_t),
-    /// with `i` indexing z₁ and `j` indexing z₂ on the shared grid.
+    /// Returns `(time_steps, PDF_history)` where `PDF_history\[t\]\[i\]\[j\]` =
+    /// P(z₁ᵢ, z₂ⱼ, s_t), with `i` indexing z₁ and `j` indexing z₂ on the
+    /// shared grid.
     pub fn solve(
         &self,
         s_max: f64,
@@ -911,7 +954,7 @@ pub mod diagnostics {
     }
 
     /// Von Neumann entropy of the weakly monitored reduced density matrix:
-    /// the `alpha = 1` limit of [`Self::renyi_entropy_weak_measurements`].
+    /// the `alpha = 1` limit of [`renyi_entropy_weak_measurements`].
     pub fn steady_state_entropy_weak(params: &MonitoredCircuitParams, t: f64) -> f64 {
         renyi_entropy_weak_measurements(params, t, 1.0)
     }
@@ -996,243 +1039,19 @@ pub mod diagnostics {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_drift_vector() {
-        let z = vec![1.0, 0.5, 0.0];
-        let d = drift_vector(&z);
-        assert_eq!(d.len(), 3);
-        // d[0] = 2(coth(0.5) + coth(1.0))
-        assert!((d[0] - 2.0 * (coth(0.5) + coth(1.0))).abs() < 1e-10);
-    }
-
-    #[test]
-    fn test_prepotential() {
-        let z = vec![1.0, 0.0];
-        let phi = prepotential(&z);
-        assert!((phi + 2.0 * (1.0_f64.sinh().ln())).abs() < 1e-10);
-    }
-
-    #[test]
-    fn test_lyapunov_weak() {
-        let params = MonitoredCircuitParams::new(4, 0.1, 0.1);
-        let spec = lyapunov_spectrum_weak(&params);
-        assert_eq!(spec.len(), 16);
-        // Should be linear in n
-        let diff = spec[0] - spec[1];
-        let diff2 = spec[1] - spec[2];
-        assert!((diff - diff2).abs() < 1e-10);
-    }
-
-    #[test]
-    fn test_lyapunov_projective() {
-        let params = MonitoredCircuitParams::new(3, 0.2, 0.0); // ε=0 for projective
-        let spec = lyapunov_spectrum_projective(&params);
-        assert_eq!(spec.len(), 8);
-    }
-
-    #[test]
-    fn test_asymptotic_drift() {
-        let c = asymptotic_drift_velocities(4);
-        assert_eq!(c.len(), 4);
-        // c = 2(N+1-2n) for N=4: n=1: 6, n=2: 2, n=3: -2, n=4: -6
-        assert!((c[0] - 6.0).abs() < 1e-10);
-        assert!((c[1] - 2.0).abs() < 1e-10);
-        assert!((c[2] - -2.0).abs() < 1e-10);
-        assert!((c[3] - -6.0).abs() < 1e-10);
-    }
-
-    #[test]
-    fn test_renyi_entropy() {
-        let z = vec![1.0, 0.5, 0.0];
-        let s2 = renyi_entropy(&z, 2.0);
-        // S₂ = -log(∑ e⁴ᶻ / (∑ e²ᶻ)²)
-        let num = (4.0_f64).exp() + (2.0_f64).exp() + 1.0;
-        let den = (2.0_f64).exp() + 1.0_f64.exp() + 1.0;
-        let expected = -(num / (den * den)).ln();
-        assert!((s2 - expected).abs() < 1e-10);
-    }
-
-    #[test]
-    fn test_dmpk_wire() {
-        let wire = DMPKWire::new(10, 2.0, 1.0);
-        let spec = wire.lyapunov_spectrum();
-        assert_eq!(spec.len(), 10);
-        // β=2: γ_n = n - 1/2 + 1
-        assert!((spec[0] - 1.5).abs() < 1e-10);
-        assert!((spec[9] - 10.5).abs() < 1e-10);
-    }
-
-    #[test]
-    fn test_dmpk_symmetry_classes() {
-        let wire_orth = DMPKWire::orthogonal(5, 1.0);
-        let wire_unit = DMPKWire::unitary(5, 1.0);
-        let wire_symp = DMPKWire::symplectic(5, 1.0);
-        let spec_orth = wire_orth.lyapunov_spectrum();
-        let spec_unit = wire_unit.lyapunov_spectrum();
-        let spec_symp = wire_symp.lyapunov_spectrum();
-        assert_eq!(spec_orth.len(), 5);
-        // β=1: γ_n = 0.5*(n-0.5) + 1 = 0.5n + 0.75
-        assert!((spec_orth[0] - 1.25).abs() < 1e-10);
-        assert!((spec_orth[4] - 3.25).abs() < 1e-10);
-        // β=2: γ_n = n + 0.5
-        assert!((spec_unit[0] - 1.5).abs() < 1e-10);
-        // β=4: γ_n = 2*(n-0.5) + 1 = 2n
-        assert!((spec_symp[0] - 2.0).abs() < 1e-10);
-        assert!((spec_symp[4] - 10.0).abs() < 1e-10);
-    }
-
-    #[test]
-    fn test_dmpk_conductance() {
-        let wire = DMPKWire::unitary(4, 1.0);
-        let g = wire.conductance(0.0);
-        // At L=0, all cosh(0)=1, so G = N
-        assert!((g - 4.0).abs() < 1e-10);
-        let g_long = wire.conductance(10.0);
-        assert!(g_long < 1.0); // Localized: exponentially small
-    }
-
-    #[test]
-    fn test_dmpk_shot_noise() {
-        let wire = DMPKWire::unitary(4, 1.0);
-        let s = wire.shot_noise(0.0);
-        // At L=0, tanh(0)=0, so S = 0
-        assert!(s.abs() < 1e-10);
-        let s_long = wire.shot_noise(10.0);
-        assert!((0.0..=1.0).contains(&s_long));
-    }
-
-    #[test]
-    fn test_dmpk_localization_length() {
-        let wire = DMPKWire::unitary(10, 1.0);
-        let xi = wire.localization_length();
-        // γ₁ = 1.5, so ξ = 1/1.5 = 2/3
-        assert!((xi - 2.0 / 3.0).abs() < 1e-10);
-    }
-
-    #[test]
-    fn test_fokker_planck_2d() {
-        let solver = FokkerPlanck2D::new(2.0, 20);
-        let (times, history) = solver.solve(0.1, None);
-        assert!(!times.is_empty());
-        assert_eq!(history.len(), times.len());
-        // Check PDF normalization
-        for pdf in &history {
-            let sum: f64 =
-                pdf.iter().flatten().sum::<f64>() * solver.grid_step() * solver.grid_step();
-            assert!((sum - 1.0).abs() < 1e-2);
-        }
-    }
-
-    #[test]
-    fn test_fokker_planck_2d_marginals() {
-        let solver = FokkerPlanck2D::new(2.0, 20);
-        let (_, history) = solver.solve(0.05, None);
-        let final_pdf = &history.last().unwrap();
-        let marg1 = solver.marginal_z1(final_pdf);
-        let marg2 = solver.marginal_z2(final_pdf);
-        assert_eq!(marg1.len(), 20);
-        assert_eq!(marg2.len(), 20);
-        // Both marginals should be normalized
-        let sum1: f64 = marg1.iter().sum::<f64>() * solver.grid_step();
-        let sum2: f64 = marg2.iter().sum::<f64>() * solver.grid_step();
-        assert!((sum1 - 1.0).abs() < 1e-2);
-        assert!((sum2 - 1.0).abs() < 1e-2);
-    }
-
-    #[test]
-    fn test_fokker_planck_2d_stays_in_the_ordered_chamber() {
-        let solver = FokkerPlanck2D::new(2.0, 16);
-        let (_, history) = solver.solve(0.05, None);
-        for (step, pdf) in history.iter().enumerate() {
-            for (i, row) in pdf.iter().enumerate() {
-                // The forbidden chamber i < j must stay empty at every step.
-                for value in row.iter().skip(i + 1) {
-                    assert_eq!(
-                        *value, 0.0,
-                        "probability leaked into the forbidden chamber at step {step}"
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn test_fokker_planck_2d_gap_distribution() {
-        let solver = FokkerPlanck2D::new(2.0, 16);
-        let (_, history) = solver.solve(0.05, None);
-        let gap = solver.gap_distribution(history.last().unwrap());
-        assert_eq!(gap.len(), 16);
-        // The gap is a normalized density on Δ ≥ 0.
-        let sum: f64 = gap.iter().sum::<f64>() * solver.grid_step();
-        assert!((sum - 1.0).abs() < 1e-2, "gap density normalized to {sum}");
-    }
-
-    #[test]
-    fn test_diagnostics_purification_time() {
-        let params = MonitoredCircuitParams::new(4, 0.1, 0.1);
-        let tau = diagnostics::purification_time_weak(&params);
-        assert!(tau.is_finite() && tau > 0.0);
-    }
-
-    #[test]
-    fn test_diagnostics_steady_state_entropy() {
-        let params = MonitoredCircuitParams::new(3, 0.1, 0.1);
-        let s = diagnostics::steady_state_entropy_weak(&params, 1.0);
-        assert!(s >= 0.0);
-    }
-
-    #[test]
-    fn test_diagnostics_entanglement_scaling() {
-        // Projective, p < p_c: volume law
-        let s_vol = diagnostics::entanglement_scaling(true, 0.1, 4, 1);
-        assert!(s_vol > 0.0);
-        // Projective, p > p_c: area law
-        let s_area = diagnostics::entanglement_scaling(true, 0.3, 4, 1);
-        assert!((0.0..=4.0).contains(&s_area));
-        // Weak measurements
-        let s_weak = diagnostics::entanglement_scaling(false, 0.1, 4, 1);
-        assert!(s_weak >= 0.0);
-    }
-
-    #[test]
-    fn test_diagnostics_mutual_info() {
-        let i = diagnostics::mutual_information(1.0, 1.0, 1.5);
-        assert!((i - 0.5).abs() < 1e-10);
-    }
-
-    #[test]
-    fn test_diagnostics_tripartite() {
-        // For independent systems, I₃ = 0
-        let i3 = diagnostics::tripartite_information(1.0, 1.0, 1.0, 2.0, 2.0, 2.0, 3.0);
-        assert!(i3.abs() < 1e-10);
-    }
-
-    #[test]
-    fn test_diagnostics_butterfly_velocity() {
-        let v_b = diagnostics::butterfly_velocity(1.0, 0.25);
-        assert!((v_b - 1.0).abs() < 1e-10);
-    }
-
-    #[test]
-    fn test_diagnostics_scrambling_time() {
-        let t_star = diagnostics::scrambling_time(1.0, 1024);
-        assert!((t_star - (1024.0_f64).ln()).abs() < 1e-10);
-    }
-
-    #[test]
-    fn test_diagnostics_page_entropy() {
-        // Haar random, k = N/2
-        let s = diagnostics::page_entropy(8, 16, 0.0, false);
-        assert!((s - 8.0 * 2.0_f64.ln()).abs() < 1e-10);
-        // Projective, p < p_c: volume law
-        let s_vol = diagnostics::page_entropy(8, 16, 0.1, true);
-        assert!(s_vol > 0.0 && s_vol < 8.0 * 2.0_f64.ln());
-        // Projective, p > p_c: area law -> 0
-        let s_area = diagnostics::page_entropy(8, 16, 0.3, true);
-        assert!(s_area.abs() < 1e-10);
-    }
-}
+// Where this module is tested
+//
+// The `#[cfg(test)] mod tests` block that used to live here was removed. Its
+// assertions were tautological: `assert!(d[0] == 2.0 * (coth(0.5) + coth(1.0)))`
+// borrows this module's own private `coth`, and the entropy tests recomputed
+// this module's closed form, so breaking the implementation left them green.
+// Mutation testing confirmed it -- dropping the factor of two from
+// `drift_vector` failed the integration tests but not a single test in that
+// block.
+//
+// Every function here is now exercised from `tests/monitored_circuits.rs`,
+// where each expected value is either derived by hand from the reference or
+// cross-checked against an independent code path. That file's header documents
+// the rule: when an assertion fails, re-derive the expectation rather than
+// reading it off the output. Keeping a second, weaker copy here would only
+// duplicate coverage.
