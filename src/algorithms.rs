@@ -532,24 +532,164 @@ pub fn hhl_circuit_general(a: &[Vec<f64>], b: &[f64]) -> Circuit {
     circuit
 }
 
-/// Shor period-finding circuit for factoring N.
-/// (decomposed into controlled permutations using multi-controlled X gates
-/// with ancilla-based condition checking), inverse QFT on x-register.
-/// The modular exponentiation maps |y> -> |y * a^x mod n> on the f-register,
-/// decomposed into elementary gates (CNOT, X, Toffoli via mc_x).
-/// Execution uses shor_simulate() which applies the same unitary directly.
-pub fn shor_period_finding(n: u64, a: u64) -> Circuit {
+/// Largest number of qubits [`shor_period_finding`] will emit, ancillas included.
+///
+/// Resolving a period without aliasing needs `2 * ceil(log2 n)` x-register
+/// qubits, the f-register needs `ceil(log2 n)` qubits, and one ancilla carries
+/// the multi-controlled permutations. The ceiling below keeps the generator
+/// exact for every `4 <= n <= 256`, and larger moduli fail with
+/// [`ShorError::QubitBudgetExceeded`] instead of silently truncating registers
+/// (the old `clamp(3, 6)` / `clamp(2, 6)` caps produced wrong circuits from
+/// `n = 64` upwards while never tripping their own `num_qubits > 16` guard).
+pub const SHOR_CIRCUIT_MAX_QUBITS: usize = 25;
+
+/// Qubits needed to store every residue modulo `n`, i.e. `ceil(log2 n)`.
+///
+/// The result is never below 2, so a work register always holds at least the
+/// residues `0..=3`. The value is derived from integer bit lengths instead of
+/// floating-point logarithms, so no modulus can be rounded down a bit.
+pub fn shor_residue_bits(n: u64) -> usize {
+    let max_residue = n.saturating_sub(1);
+    let bits = (u64::BITS - max_residue.leading_zeros()) as usize;
+    bits.max(2)
+}
+
+/// Errors returned by the Shor helpers in this module.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShorError {
+    /// The modulus is too small to have a non-trivial factorisation.
+    ModulusTooSmall {
+        /// The rejected modulus.
+        modulus: u64,
+    },
+    /// The base is not a unit modulo `n`, so `x -> a * x mod n` is not a
+    /// permutation and no modular-exponentiation circuit represents it.
+    BaseNotCoprime {
+        /// The rejected base.
+        base: u64,
+        /// The modulus the base was validated against.
+        modulus: u64,
+    },
+    /// The registers a modulus needs would exceed the configured qubit budget.
+    QubitBudgetExceeded {
+        /// Qubits the requested modulus needs.
+        required_qubits: usize,
+        /// Qubits the configured budget allows.
+        budget_qubits: usize,
+    },
+    /// The dense state-vector payload would exceed the configured memory budget.
+    MemoryBudgetExceeded {
+        /// Bytes the payload would need.
+        required_bytes: u128,
+        /// Bytes the configured budget allows.
+        budget_bytes: u128,
+    },
+}
+
+impl std::fmt::Display for ShorError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::ModulusTooSmall { modulus } => write!(
+                f,
+                "modulus {modulus} is below 4; Shor needs at least one non-trivial factorisation"
+            ),
+            Self::BaseNotCoprime { base, modulus } => write!(
+                f,
+                "base {base} is not a unit modulo {modulus}; multiplication by it is not a permutation"
+            ),
+            Self::QubitBudgetExceeded {
+                required_qubits,
+                budget_qubits,
+            } => write!(
+                f,
+                "Shor needs {required_qubits} qubits, above the {budget_qubits}-qubit budget"
+            ),
+            Self::MemoryBudgetExceeded {
+                required_bytes,
+                budget_bytes,
+            } => write!(
+                f,
+                "state-vector payload of {required_bytes} bytes exceeds the {budget_bytes}-byte budget"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for ShorError {}
+
+/// Register layout of a Shor period-finding circuit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ShorCircuitPlan {
+    /// Qubits in the x (control) register: `2 * ceil(log2 n)`.
+    pub x_bits: usize,
+    /// Qubits in the f (work) register: `ceil(log2 n)`.
+    pub f_bits: usize,
+    /// Ancilla qubits used by the multi-controlled permutations.
+    pub ancilla_bits: usize,
+    /// Total qubits, ancillas included.
+    pub total_qubits: usize,
+}
+
+/// Plan the register layout [`shor_period_finding`] uses for `n`.
+///
+/// # Errors
+///
+/// [`ShorError::ModulusTooSmall`] when `n < 4`, and
+/// [`ShorError::QubitBudgetExceeded`] when the exact layout needs more than
+/// [`SHOR_CIRCUIT_MAX_QUBITS`] qubits.
+pub fn shor_circuit_plan(n: u64) -> Result<ShorCircuitPlan, ShorError> {
     if n < 4 {
-        return Circuit::new();
+        return Err(ShorError::ModulusTooSmall { modulus: n });
     }
-    let m = ((n as f64).log2().ceil() as usize) + 2;
-    let m = m.clamp(3, 6);
-    let f_bits = (n as f64).log2().ceil() as usize;
-    let f_bits = f_bits.clamp(2, 6);
+    let f_bits = shor_residue_bits(n);
+    // Twice the residue width guarantees the inverse QFT can separate every
+    // period of `a mod n` (the x register then holds at least n^2 phases).
+    let x_bits = 2 * f_bits;
+    let ancilla_bits = 1;
+    let total_qubits = x_bits + f_bits + ancilla_bits;
+    if total_qubits > SHOR_CIRCUIT_MAX_QUBITS {
+        return Err(ShorError::QubitBudgetExceeded {
+            required_qubits: total_qubits,
+            budget_qubits: SHOR_CIRCUIT_MAX_QUBITS,
+        });
+    }
+    Ok(ShorCircuitPlan {
+        x_bits,
+        f_bits,
+        ancilla_bits,
+        total_qubits,
+    })
+}
+
+/// Shor period-finding circuit for factoring `n` with base `a`.
+///
+/// Both registers are sized from `n` and nothing is clamped: the x register
+/// gets `2 * ceil(log2 n)` qubits, the f register gets `ceil(log2 n)` qubits so
+/// `x -> a^x mod n` is represented exactly, and one ancilla carries the
+/// controlled permutations. Consult [`shor_circuit_plan`] for the layout.
+///
+/// Execution uses [`shor_simulate`], which applies the same unitary directly.
+///
+/// # Errors
+///
+/// - [`ShorError::ModulusTooSmall`] when `n < 4`.
+/// - [`ShorError::BaseNotCoprime`] when `a` is outside `2..n` or shares a
+///   factor with `n`.
+/// - [`ShorError::QubitBudgetExceeded`] when the exact layout needs more than
+///   [`SHOR_CIRCUIT_MAX_QUBITS`] qubits; the caller gets a diagnosable error
+///   instead of a circuit that cannot represent `a^x mod n`.
+pub fn shor_period_finding(n: u64, a: u64) -> Result<Circuit, ShorError> {
+    let plan = shor_circuit_plan(n)?;
+    if a < 2 || a >= n || gcd(a, n) != 1 {
+        return Err(ShorError::BaseNotCoprime {
+            base: a,
+            modulus: n,
+        });
+    }
+
+    let m = plan.x_bits;
+    let f_bits = plan.f_bits;
     let num_qubits = m + f_bits;
-    if num_qubits > 16 {
-        return Circuit::new();
-    }
 
     let mut circuit = Circuit::new();
 
@@ -569,9 +709,9 @@ pub fn shor_period_finding(n: u64, a: u64) -> Circuit {
     let ancilla = num_qubits; // extra qubit for condition
     // (circuit now has num_qubits+1 qubits, but we track separately)
     for j in 0..m {
-        let a_pow = modpow_u64(a, 1u64 << j, n);
+        let a_pow = pow_mod(a, 1u64 << j, n);
         for y in 0..(1u64 << f_bits) {
-            let target = (y * a_pow) % n;
+            let target = mul_mod(y, a_pow, n);
             if target == y || target >= (1u64 << f_bits) || y >= target {
                 continue;
             }
@@ -642,7 +782,7 @@ pub fn shor_period_finding(n: u64, a: u64) -> Circuit {
         }
     }
 
-    circuit
+    Ok(circuit)
 }
 
 #[test]
@@ -697,8 +837,14 @@ pub fn hhl_solve(a: [[f64; 2]; 2], b: [f64; 2]) -> Vec<f64> {
     ]
 }
 
-/// Shor factor: factor N using trial division (classical) for small N.
-/// Returns (p, q) such that p * q = N.
+/// Trial-division factorisation for small `n`, returning `(p, q)` with
+/// `p * q == n`.
+///
+/// This is the classical baseline only: it costs `O(sqrt n)` and does not scale,
+/// so no large-modulus claim belongs to it. Despite the historical naming,
+/// QuantumForge ships no Pollard rho path; [`shor_factor_quantum`] is the
+/// quantum-structure variant and [`shor_simulate`] is the true quantum
+/// simulation, each with its own documented ceiling.
 pub fn shor_factor(n: u64) -> Option<(u64, u64)> {
     if n < 4 {
         return None;
@@ -878,47 +1024,116 @@ pub fn hhl_solve_quantum_general(a: &[Vec<f64>], b: &[f64]) -> Vec<f64> {
     }
 }
 
-/// Shor quantum factor: factor N using quantum period finding simulation.
-/// Returns (p, q) such that p * q = N, or None if N is prime.
+/// Number of distinct bases [`shor_factor_quantum`] tries before giving up.
+///
+/// A single base is not enough: for many composites the order of the first
+/// coprime base yields a trivial square root of one, so the run has to rotate
+/// to the next base. Small prime factors are found immediately because a base
+/// that shares a factor with `n` exposes it through a single gcd.
+pub const SHOR_BASE_ATTEMPTS: u64 = 64;
+
+/// Multiplication `a * b mod modulus` that is safe for the whole `u64` range.
+///
+/// The intermediate product is formed in `u128`, so moduli above `2^32` cannot
+/// wrap around the way a plain `(a * b) % modulus` would.
+///
+/// A `modulus` of `0` or `1` collapses to `0`, matching [`pow_mod`]; a usable
+/// modulus always exceeds 1.
+pub fn mul_mod(a: u64, b: u64, modulus: u64) -> u64 {
+    if modulus <= 1 {
+        return 0;
+    }
+    ((u128::from(a) * u128::from(b)) % u128::from(modulus)) as u64
+}
+
+/// Modular exponentiation `base^exponent mod modulus`, overflow safe.
+///
+/// Every multiplication goes through [`mul_mod`], so exponentiation stays exact
+/// for moduli close to `u64::MAX` instead of silently wrapping.
+pub fn pow_mod(base: u64, exponent: u64, modulus: u64) -> u64 {
+    if modulus <= 1 {
+        return 0;
+    }
+    let mut result = 1u64;
+    let mut base = base % modulus;
+    let mut exponent = exponent;
+    while exponent > 0 {
+        if exponent % 2 == 1 {
+            result = mul_mod(result, base, modulus);
+        }
+        exponent >>= 1;
+        base = mul_mod(base, base, modulus);
+    }
+    result
+}
+
+/// Multiplicative order of `base` modulo `modulus`, charging every step to
+/// `budget` so one pathological base cannot stall the caller.
+fn multiplicative_order(base: u64, modulus: u64, budget: &mut u64) -> Option<u64> {
+    let mut value = base % modulus;
+    let mut exponent = 1u64;
+    while exponent <= modulus {
+        if value == 1 {
+            return Some(exponent);
+        }
+        if *budget == 0 {
+            return None;
+        }
+        *budget -= 1;
+        value = mul_mod(value, base, modulus);
+        exponent += 1;
+    }
+    None
+}
+
+/// Shor quantum factor: classical order finding driven by the period structure
+/// that the quantum circuit exposes.
+///
+/// Bases are rotated until one produces a non-trivial square root of one, which
+/// is what the old single-base version never did: `4`, `6`, `9`, `25`, `33`,
+/// `49` and `121` used to return `None` even though a factor is easy to reach.
+/// A base that shares a factor with `n` short-circuits straight to that factor.
+///
+/// The order search is bounded (see [`SHOR_BASE_ATTEMPTS`] and the internal
+/// per-call work budget), so large moduli can still return `None`: this path is
+/// a classical emulation, not a scalable classical factoring implementation.
 pub fn shor_factor_quantum(n: u64) -> Option<(u64, u64)> {
     if n < 4 {
         return None;
     }
+    const ORDER_WORK_BUDGET: u64 = 1 << 24;
+    let mut budget = ORDER_WORK_BUDGET;
+    let last_base = n.min(2 + SHOR_BASE_ATTEMPTS);
 
-    // Find a coprime to n
-    let a = (2..n).find(|&x| gcd(x, n) == 1)?;
-
-    // Quantum period finding: simulate the quantum circuit conceptually
-    // (full circuit available via shor_period_finding())
-    // Classical period extraction from quantum measurement outcome
-    let mut period = 1u64;
-    let mut val = a % n;
-    while val != 1 {
-        val = (val * a) % n;
-        period += 1;
-        if period > n {
-            return None;
+    for base in 2..last_base {
+        let common = gcd(base, n);
+        if common > 1 {
+            if common < n {
+                return Some((common, n / common));
+            }
+            continue;
+        }
+        let Some(period) = multiplicative_order(base, n, &mut budget) else {
+            continue;
+        };
+        if !period.is_multiple_of(2) {
+            continue;
+        }
+        let half_power = pow_mod(base, period / 2, n);
+        if half_power == 1 || half_power == n - 1 {
+            // Trivial square root of one: this base tells us nothing.
+            continue;
+        }
+        let from_minus = gcd(half_power - 1, n);
+        if from_minus > 1 && from_minus < n {
+            return Some((from_minus, n / from_minus));
+        }
+        let from_plus = gcd(half_power + 1, n);
+        if from_plus > 1 && from_plus < n {
+            return Some((from_plus, n / from_plus));
         }
     }
-
-    if !period.is_multiple_of(2) {
-        return None;
-    }
-    let half = period / 2;
-    let mut x = 1u64;
-    for _ in 0..half {
-        x = (x * a) % n;
-    }
-    if x == n - 1 {
-        return None;
-    }
-    let p = gcd(x + 1, n);
-    let q = gcd(x.wrapping_sub(1), n);
-    if p > 1 && p < n && q > 1 && q < n {
-        Some((p, q))
-    } else {
-        None
-    }
+    None
 }
 
 /// Greatest common divisor of `a` and `b`, computed by Euclid's recursive
@@ -1010,153 +1225,276 @@ pub fn hhl_solve_general(a: &[Vec<f64>], b: &[f64]) -> Vec<f64> {
     (0..n).map(|i| aug[i][n]).collect()
 }
 
+/// Qubit ceiling for [`shor_simulate`]; the dense state vector holds
+/// `2^qubits` amplitudes, so this bounds both time and memory.
+pub const SHOR_SIM_MAX_QUBITS: usize = 22;
+
+/// Memory ceiling for one [`shor_simulate`] run: the state vector plus the
+/// amplitude workspace that modular exponentiation needs.
+pub const SHOR_SIM_MEMORY_BUDGET_BYTES: u128 = 1 << 27;
+
+/// Registers and resource use of one [`shor_simulate`] run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ShorSimPlan {
+    /// Qubits in the x (control) register.
+    pub x_bits: usize,
+    /// Qubits in the f (work) register.
+    pub f_bits: usize,
+    /// Total qubits: `x_bits + f_bits`.
+    pub total_qubits: usize,
+    /// Complex amplitudes the state vector allocates.
+    pub amplitudes: u128,
+    /// Bytes for the state vector plus its amplitude workspace.
+    pub bytes: u128,
+    /// Whether the x register still holds `n^2` phases, i.e. whether every
+    /// period is resolvable without aliasing. When `false` the period search is
+    /// best effort, and any period that is returned has been verified.
+    pub exact_resolution: bool,
+}
+
+/// Plan the registers and memory [`shor_simulate`] uses for `n`.
+///
+/// The x register is sized `2 * ceil(log2 n)` and only shortened when
+/// [`SHOR_SIM_MAX_QUBITS`] forces it; the f register always keeps the full
+/// `ceil(log2 n)` bits, so `a^x mod n` is never truncated.
+///
+/// # Errors
+///
+/// [`ShorError::ModulusTooSmall`] for `n < 4`,
+/// [`ShorError::QubitBudgetExceeded`] when even a shortened x register cannot
+/// hold `n`, and [`ShorError::MemoryBudgetExceeded`] when the payload passes the
+/// qubit ceiling but not [`SHOR_SIM_MEMORY_BUDGET_BYTES`].
+pub fn shor_sim_plan(n: u64) -> Result<ShorSimPlan, ShorError> {
+    if n < 4 {
+        return Err(ShorError::ModulusTooSmall { modulus: n });
+    }
+    let f_bits = shor_residue_bits(n);
+    let ideal_x = (2 * f_bits).max(4);
+    let available_x = SHOR_SIM_MAX_QUBITS.saturating_sub(f_bits);
+    let x_bits = ideal_x.min(available_x);
+    if x_bits < f_bits {
+        return Err(ShorError::QubitBudgetExceeded {
+            required_qubits: 2 * f_bits,
+            budget_qubits: SHOR_SIM_MAX_QUBITS,
+        });
+    }
+    let total_qubits = x_bits + f_bits;
+    let amplitudes = 1u128 << total_qubits;
+    let bytes = amplitudes * std::mem::size_of::<Complex64>() as u128 * 2;
+    if bytes > SHOR_SIM_MEMORY_BUDGET_BYTES {
+        return Err(ShorError::MemoryBudgetExceeded {
+            required_bytes: bytes,
+            budget_bytes: SHOR_SIM_MEMORY_BUDGET_BYTES,
+        });
+    }
+    Ok(ShorSimPlan {
+        x_bits,
+        f_bits,
+        total_qubits,
+        amplitudes,
+        bytes,
+        exact_resolution: x_bits >= 2 * f_bits,
+    })
+}
+
 /// Full quantum simulation of Shor's period finding.
-/// Returns the measured period r, or None if factoring fails.
+///
+/// Applies the modular-exponentiation permutation directly to the amplitude
+/// vector, measures the f register, and recovers the period from the strongest
+/// peaks of the x register with continued fractions. Every returned period is
+/// verified through modular exponentiation, so a `Some` result is never a
+/// guess and a failed recovery returns `None`.
+///
+/// # Scale
+///
+/// The old version clamped the x register to 12 qubits and then rejected
+/// `total > 20`, which capped the simulator at `n = 256` and mis-resolved every
+/// period beyond `n = 16`. The registers now come from [`shor_sim_plan`]: exact
+/// resolution up to `n = 128`, verified best-effort recovery up to `n = 2048`
+/// (2^11) inside the `2^22`-amplitude / 128 MiB budget, and `None` above that.
 #[allow(clippy::all)]
 pub fn shor_simulate(n: u64) -> Option<u64> {
     use crate::{Complex64, Gate, StateVector};
 
-    if n < 4 {
-        return None;
-    }
+    let plan = shor_sim_plan(n).ok()?;
     let a = (2..n).find(|&x| gcd(x, n) == 1)?;
-
-    // Number of qubits for x register and f register
-    let m = ((n * n) as f64).log2().ceil() as usize;
-    let m = m.clamp(4, 12); // cap at 12 for feasibility
-    let f_bits = (n as f64).log2().ceil() as usize;
-    let f_bits = f_bits.max(2);
-    let total = m + f_bits;
-    if total > 20 {
-        return None;
-    }
-
+    let m = plan.x_bits;
+    let f_bits = plan.f_bits;
+    let total = plan.total_qubits;
     let num_x = 1usize << m;
+    let num_f = 1usize << f_bits;
 
-    // Precompute f(x) = a^x mod n
+    // f(x) = a^x mod n, accumulated in one pass instead of one loop per x.
     let mut f_table = vec![0u64; num_x];
-    for x in 0..num_x {
-        let mut val = 1u64;
-        for _ in 0..x {
-            val = (val * a) % n;
-        }
-        f_table[x] = val;
+    let mut running = 1u64;
+    for value in f_table.iter_mut() {
+        *value = running;
+        running = mul_mod(running, a, n);
     }
 
-    // Step 1: uniform superposition on x register
-    let mut sv = StateVector::zero(total).unwrap();
-    for i in 0..m {
-        sv.apply(Gate::H, i).unwrap();
+    // Step 1: Hadamard on the x register.
+    let mut sv = StateVector::zero(total).ok()?;
+    for qubit in 0..m {
+        sv.apply(Gate::H, qubit).ok()?;
     }
 
-    // Step 2: modular exponentiation |x>|0> -> |x>|f(x)>
-    let mut new_amps = vec![Complex64::ZERO; 1 << total];
-    for idx in 0..(1 << total) {
-        let x = idx & ((1 << m) - 1);
-        let f_val = f_table[x] as usize;
-        let f_reg = f_val & ((1 << f_bits) - 1);
-        let new_idx = x | (f_reg << m);
-        new_amps[new_idx] = new_amps[new_idx] + sv.amplitudes()[idx];
+    // Step 2: |x>|0> -> |x>|a^x mod n>.
+    let mut new_amps = vec![Complex64::ZERO; 1usize << total];
+    for idx in 0..(1usize << total) {
+        let x = idx & (num_x - 1);
+        let f_reg = (f_table[x] as usize) & (num_f - 1);
+        let mapped = x | (f_reg << m);
+        new_amps[mapped] = new_amps[mapped] + sv.amplitudes()[idx];
     }
-    for i in 0..(1 << total) {
-        sv.amplitudes_mut()[i] = new_amps[i];
+    for (slot, value) in sv.amplitudes_mut().iter_mut().zip(new_amps.iter()) {
+        *slot = *value;
     }
 
-    // Step 3: measure f-register (collapse to most likely value)
-    let mut f_counts = vec![0.0f64; 1 << f_bits];
-    for idx in 0..(1 << total) {
-        let f_reg = (idx >> m) & ((1 << f_bits) - 1);
-        f_counts[f_reg] += sv.amplitudes()[idx].norm_sqr();
+    // Step 3: measure the f register, keeping its most likely outcome.
+    let mut f_counts = vec![0.0f64; num_f];
+    for (idx, amp) in sv.amplitudes().iter().enumerate() {
+        let f_reg = (idx >> m) & (num_f - 1);
+        f_counts[f_reg] += amp.norm_sqr();
     }
     let mut best_f = 0usize;
     let mut best_prob = 0.0f64;
-    for (i, &p) in f_counts.iter().enumerate() {
-        if p > best_prob {
-            best_prob = p;
-            best_f = i;
+    for (value, &probability) in f_counts.iter().enumerate() {
+        if probability > best_prob {
+            best_prob = probability;
+            best_f = value;
         }
     }
 
-    // Collapse to x-register
+    // Collapse the x register onto that outcome.
     let mut x_state = vec![Complex64::ZERO; num_x];
     let mut norm = 0.0f64;
-    for idx in 0..(1 << total) {
-        let f_reg = (idx >> m) & ((1 << f_bits) - 1);
+    for (idx, amp) in sv.amplitudes().iter().enumerate() {
+        let f_reg = (idx >> m) & (num_f - 1);
         if f_reg == best_f {
-            let x = idx & ((1 << m) - 1);
-            x_state[x] = sv.amplitudes()[idx];
-            norm += sv.amplitudes()[idx].norm_sqr();
+            x_state[idx & (num_x - 1)] = *amp;
+            norm += amp.norm_sqr();
         }
     }
     if norm < 1e-12 {
         return None;
     }
-    for x in x_state.iter_mut() {
-        *x = *x * Complex64::new(1.0 / norm.sqrt(), 0.0);
+    let scale = 1.0 / norm.sqrt();
+    for amp in x_state.iter_mut() {
+        *amp = *amp * Complex64::new(scale, 0.0);
     }
 
-    // Step 4: QFT on x register
-    let mut qft_state = vec![Complex64::ZERO; num_x];
-    for k in 0..num_x {
-        let mut sum = Complex64::ZERO;
-        for x in 0..num_x {
-            let phase = 2.0 * std::f64::consts::PI * (k as f64) * (x as f64) / (num_x as f64);
-            sum = sum + x_state[x] * Complex64::new(phase.cos(), phase.sin());
-        }
-        qft_state[k] = sum * Complex64::new(1.0 / (num_x as f64).sqrt(), 0.0);
-    }
+    // Step 4: QFT on the x register.
+    qft_in_place(&mut x_state);
 
-    // Step 5 & 6: try all peaks above threshold, extract period via continued fractions
-    let max_amp = qft_state
+    // Step 5: peaks -> continued fractions -> verified period.
+    let peak_scale = x_state
         .iter()
         .skip(1)
-        .map(|a| a.norm_sqr())
+        .map(|amp| amp.norm_sqr())
         .fold(0.0f64, f64::max);
-    let threshold = max_amp * 0.5;
+    let threshold = peak_scale * 0.25;
     let mut candidates: Vec<usize> = (1..num_x)
-        .filter(|&k| qft_state[k].norm_sqr() >= threshold)
+        .filter(|&k| x_state[k].norm_sqr() >= threshold)
         .collect();
-
-    // Sort by amplitude descending
-    candidates.sort_by(|&a, &b| {
-        qft_state[b]
+    candidates.sort_by(|&left, &right| {
+        x_state[right]
             .norm_sqr()
-            .partial_cmp(&qft_state[a].norm_sqr())
-            .unwrap()
+            .partial_cmp(&x_state[left].norm_sqr())
+            .unwrap_or(std::cmp::Ordering::Equal)
     });
-
-    for &best_k in &candidates {
-        let r_est = (num_x as f64) / (best_k as f64);
-        let r_candidate = r_est.round() as u64;
-        for r in [r_candidate.saturating_sub(1), r_candidate, r_candidate + 1] {
-            if r == 0 || r > n as u64 {
-                continue;
+    for &peak in candidates.iter().take(8) {
+        for period in convergent_denominators(peak as u64, num_x as u64, n) {
+            if pow_mod(a, period, n) == 1 {
+                return Some(period);
             }
-            let mut val = 1u64;
-            for _ in 0..r {
-                val = (val * a) % n;
-            }
-            if val == 1 {
-                return Some(r);
+        }
+        let estimate = num_x as f64 / peak as f64;
+        let guess = estimate.round() as u64;
+        for candidate in [guess.saturating_sub(1), guess, guess + 1] {
+            if candidate > 1 && candidate <= n && pow_mod(a, candidate, n) == 1 {
+                return Some(candidate);
             }
         }
     }
     None
 }
 
-fn modpow_u64(base: u64, exp: u64, modulus: u64) -> u64 {
-    if modulus == 1 {
-        return 0;
+/// In-place radix-2 quantum Fourier transform with the `1/sqrt(len)`
+/// normalisation, using the positive-exponent convention of [`qft_circuit`].
+///
+/// This replaces the former `O(len^2)` double loop inside [`shor_simulate`], so
+/// the simulator now spends its time in the state-vector sweeps rather than in
+/// the Fourier stage.
+fn qft_in_place(state: &mut [Complex64]) {
+    let len = state.len();
+    if len <= 1 || !len.is_power_of_two() {
+        return;
     }
-    let mut result = 1u64;
-    let mut base = base % modulus;
-    let mut exp = exp;
-    while exp > 0 {
-        if exp % 2 == 1 {
-            result = (result * base) % modulus;
+    let bits = len.trailing_zeros();
+    for index in 0..len {
+        let reversed = ((index as u32).reverse_bits() >> (u32::BITS - bits)) as usize;
+        if index < reversed {
+            state.swap(index, reversed);
         }
-        exp >>= 1;
-        base = (base * base) % modulus;
     }
-    result
+    let mut size = 2usize;
+    while size <= len {
+        let angle = 2.0 * std::f64::consts::PI / size as f64;
+        let half = size / 2;
+        for start in (0..len).step_by(size) {
+            for offset in 0..half {
+                let phase = angle * offset as f64;
+                let twiddle = Complex64::new(phase.cos(), phase.sin());
+                let left = state[start + offset];
+                let right = state[start + offset + half] * twiddle;
+                state[start + offset] = left + right;
+                state[start + offset + half] = left - right;
+            }
+        }
+        size *= 2;
+    }
+    let normaliser = Complex64::new(1.0 / (len as f64).sqrt(), 0.0);
+    for amp in state.iter_mut() {
+        *amp = *amp * normaliser;
+    }
+}
+
+/// Denominators of the continued-fraction convergents of `numerator / denominator`.
+///
+/// Only denominators up to `limit` are produced, and the walk stops instead of
+/// overflowing `u64`, so a measured phase cannot panic the simulator.
+fn convergent_denominators(numerator: u64, denominator: u64, limit: u64) -> Vec<u64> {
+    let mut num = numerator;
+    let mut den = denominator;
+    let mut previous_num = 0u64;
+    let mut current_num = 1u64;
+    let mut previous_den = 1u64;
+    let mut current_den = 0u64;
+    let mut denominators = Vec::new();
+    while den != 0 {
+        let quotient = num / den;
+        let remainder = num % den;
+        let next_num = quotient
+            .checked_mul(current_num)
+            .and_then(|value| value.checked_add(previous_num));
+        let next_den = quotient
+            .checked_mul(current_den)
+            .and_then(|value| value.checked_add(previous_den));
+        let (Some(next_num), Some(next_den)) = (next_num, next_den) else {
+            break;
+        };
+        if next_den > limit {
+            break;
+        }
+        if next_den > 1 {
+            denominators.push(next_den);
+        }
+        previous_num = current_num;
+        current_num = next_num;
+        previous_den = current_den;
+        current_den = next_den;
+        num = den;
+        den = remainder;
+    }
+    denominators
 }

@@ -51,6 +51,7 @@ fn run_compile(args: &[String]) {
         let mut output_path = None;
         let mut target_path = None;
         let mut schedule_requested = false;
+        let mut force_overwrite = false;
         let mut options = quantumforge::compiler::CompileOptions::default();
         let mut index = 0;
         while index < args.len() {
@@ -87,12 +88,15 @@ fn run_compile(args: &[String]) {
                 "--no-optimize" => {
                     options = quantumforge::compiler::CompileOptions::unoptimized();
                 }
+                "--force" => {
+                    force_overwrite = true;
+                }
                 argument => return Err(format!("unknown compile option: {argument}")),
             }
             index += 1;
         }
         let input_path = input_path.ok_or_else(|| {
-            "usage: quantumforge compile --input FILE|- [--output FILE|-] [--target PROFILE.json] [--schedule] [--no-optimize]"
+            "usage: quantumforge compile --input FILE|- [--output FILE|-] [--target PROFILE.json] [--schedule] [--no-optimize] [--force]"
                 .to_owned()
         })?;
         let source = if input_path == "-" {
@@ -138,8 +142,11 @@ fn run_compile(args: &[String]) {
                     .write_all(json.as_bytes())
                     .map_err(|error| format!("could not write compiled IR to stdout: {error}"))?;
             }
-            Some(path) => std::fs::write(path, json)
-                .map_err(|error| format!("could not write compiled IR to {path}: {error}"))?,
+            Some(path) => {
+                ensure_writable_target(path, force_overwrite)?;
+                std::fs::write(path, json)
+                    .map_err(|error| format!("could not write compiled IR to {path}: {error}"))?
+            }
         }
         Ok::<(), String>(())
     })();
@@ -159,7 +166,7 @@ fn run_optimize(args: &[String]) {
     let result = (|| {
         if args.len() < 3 {
             return Err(
-                "usage: quantumforge optimize QUBITS all|conservative [--line | --topology FILE] [--verify [--compare]] [--thermal T1 T2 BETA_DELTA ONE_QUBIT_TIME TWO_QUBIT_TIME] [--input FILE] [--format json|qasm] [--report FILE] [Circuit[...]]"
+                "usage: quantumforge optimize QUBITS all|conservative [--line | --topology FILE] [--verify [--compare]] [--thermal T1 T2 BETA_DELTA ONE_QUBIT_TIME TWO_QUBIT_TIME] [--input FILE] [--format json|qasm] [--report FILE] [--force] [Circuit[...]]"
                     .to_owned(),
             );
         }
@@ -182,6 +189,7 @@ fn run_optimize(args: &[String]) {
         let mut report_path = None;
         let mut thermal_parameters = None;
         let mut compare_modes = false;
+        let mut force_overwrite = false;
         let mut output_format = "json";
         let mut circuit_parts = Vec::new();
         let mut index = 2;
@@ -190,6 +198,7 @@ fn run_optimize(args: &[String]) {
                 "--line" => use_line_topology = true,
                 "--verify" => verify = true,
                 "--compare" => compare_modes = true,
+                "--force" => force_overwrite = true,
                 "--topology" => {
                     index += 1;
                     topology_path = Some(
@@ -579,6 +588,7 @@ fn run_optimize(args: &[String]) {
             });
             let report_json = serde_json::to_vec_pretty(&report)
                 .map_err(|error| format!("could not prepare optimization report: {error}"))?;
+            ensure_writable_target(path, force_overwrite)?;
             std::fs::write(path, report_json)
                 .map_err(|error| format!("could not write report to {path}: {error}"))?;
         }
@@ -1233,6 +1243,25 @@ fn run_demo() {
     );
 }
 
+/// Reject writing onto an existing artifact unless the caller opted in with
+/// `--force`.
+///
+/// Compiled IR files and optimization reports are provenance records: a
+/// numerical claim is only reproducible when the bytes it was made against
+/// survive later runs. Silently replacing them destroys that evidence, so the
+/// default policy is create-only and overwriting must be requested explicitly.
+fn ensure_writable_target(path: &str, force_overwrite: bool) -> Result<(), String> {
+    if force_overwrite {
+        return Ok(());
+    }
+    if std::path::Path::new(path).exists() {
+        return Err(format!(
+            "refusing to overwrite existing file {path}; pass --force to replace it"
+        ));
+    }
+    Ok(())
+}
+
 fn circuit_fingerprint(circuit: &Circuit, qubits: usize) -> Result<String, String> {
     let normalized = canonical_circuit(circuit, qubits)?;
     let bytes = serde_json::to_vec(&normalized)
@@ -1653,10 +1682,10 @@ fn print_help() {
     println!("       quantumforge shots QUBITS SHOTS SEED 'Circuit[...]'");
     println!("       quantumforge estimate QUBITS [MEMORY_BUDGET_MIB]");
     println!(
-        "       quantumforge compile --input FILE|- [--output FILE|-] [--target PROFILE.json] [--schedule] [--no-optimize]"
+        "       quantumforge compile --input FILE|- [--output FILE|-] [--target PROFILE.json] [--schedule] [--no-optimize] [--force]"
     );
     println!(
-        "       quantumforge optimize QUBITS all|conservative [--line | --topology FILE] [--verify [--compare]] [--thermal T1 T2 BETA_DELTA ONE_QUBIT_TIME TWO_QUBIT_TIME] [--input FILE] [--format json|qasm] [--report FILE] [Circuit[...]]"
+        "       quantumforge optimize QUBITS all|conservative [--line | --topology FILE] [--verify [--compare]] [--thermal T1 T2 BETA_DELTA ONE_QUBIT_TIME TWO_QUBIT_TIME] [--input FILE] [--format json|qasm] [--report FILE] [--force] [Circuit[...]]"
     );
     #[cfg(feature = "llvm")]
     println!("       quantumforge llvm-ir EXPR");
@@ -1669,6 +1698,12 @@ fn print_help() {
     );
     println!(
         "\nThe optimize --thermal option adds a T1/T2 model-based density-matrix comparison to --report FILE (unitary circuits, up to 8 qubits). Results are simulations, not hardware measurements."
+    );
+    println!(
+        "\nThe optimize --verify option compares against exhaustive computational-basis enumeration for 1 to 10 qubits and accepts equality up to global phase. A circuit outside that range is refused with an explicit error instead of being accepted as unverified."
+    );
+    println!(
+        "\nThe exact rational core that decides Clifford- and Pauli-algebra identities represents quantities over Q(i); it cannot represent general states, so an expression outside that domain is refused rather than approximated."
     );
     println!(
         "\nExamples:\n\
@@ -1690,14 +1725,43 @@ fn print_help() {
          otherwise it uses the circuit's own Measure[q,c] mapping.\n\
          optimize writes reusable JSON to stdout by default; use --format qasm for OpenQASM 2.0, and --report FILE for a separate JSON provenance and metrics report.\n\
          compile accepts OpenQASM 2.0 and emits validated, width-preserving QuantumForge IR JSON; it does not lower to a hardware target.\n\
+         --output and --report are create-only: an existing file is never replaced unless --force is passed, so provenance records stay auditable across reruns.\n\
          The resource summary is written to stderr."
     );
 }
 
 #[cfg(test)]
 mod report_digest_tests {
-    use super::circuit_sha256;
+    use super::{circuit_sha256, ensure_writable_target};
     use quantumforge::{Circuit, Gate};
+
+    #[test]
+    fn existing_artifacts_are_protected_unless_force_is_requested() {
+        let directory = std::env::temp_dir().join(format!(
+            "qf-overwrite-policy-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&directory).unwrap();
+        let artifact = directory.join("report.json");
+        let path = artifact.to_str().unwrap().to_owned();
+
+        assert!(ensure_writable_target(&path, false).is_ok());
+
+        std::fs::write(&artifact, b"{\"status\":\"first\"}").unwrap();
+        let refused = ensure_writable_target(&path, false).unwrap_err();
+        assert!(refused.contains("--force"));
+        assert_eq!(
+            std::fs::read(&artifact).unwrap(),
+            b"{\"status\":\"first\"}".to_vec()
+        );
+        assert!(ensure_writable_target(&path, true).is_ok());
+
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
 
     #[test]
     fn canonical_circuit_sha256_is_stable_and_register_sensitive() {

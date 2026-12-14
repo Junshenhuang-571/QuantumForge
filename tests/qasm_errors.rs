@@ -4,7 +4,7 @@
 //! grammar productions (comments, `gate` definitions, `reset`, `barrier`,
 //! multi-register addressing) and the diagnostics the parser raises.
 
-use quantumforge::qasm::{parse_qasm, parse_qasm_ir, QasmIrError};
+use quantumforge::qasm::{QasmIrError, parse_qasm, parse_qasm_ir};
 
 #[test]
 fn accepts_full_grammar_surface() {
@@ -48,7 +48,10 @@ fn accepts_user_defined_gates() {
 #[test]
 fn rejects_malformed_programs() {
     let cases: &[(&str, &str)] = &[
-        ("unknown_gate", "OPENQASM 2.0;\nqreg q[1];\nfrobnicate q[0];\n"),
+        (
+            "unknown_gate",
+            "OPENQASM 2.0;\nqreg q[1];\nfrobnicate q[0];\n",
+        ),
         ("undeclared_register", "OPENQASM 2.0;\nh q[0];\n"),
         ("index_out_of_range", "OPENQASM 2.0;\nqreg q[2];\nh q[5];\n"),
         (
@@ -73,7 +76,10 @@ fn rejects_malformed_programs() {
             "unterminated_gate",
             "OPENQASM 2.0;\nqreg q[1];\ngate foo a { h a;\n",
         ),
-        ("unterminated_block_comment", "OPENQASM 2.0;\nqreg q[1];\n/* oops\n"),
+        (
+            "unterminated_block_comment",
+            "OPENQASM 2.0;\nqreg q[1];\n/* oops\n",
+        ),
     ];
     for (tag, source) in cases {
         let result = parse_qasm(source);

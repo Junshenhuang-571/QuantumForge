@@ -1,11 +1,11 @@
 //! Extra QEC coverage: code constructors and the measurement-aware threshold sweep.
 
+use quantumforge::StateVector;
 use quantumforge::qec::codes::{
     decode_repetition_bitflip, encode_repetition_bitflip, repetition_code_bitflip,
     repetition_code_phaseflip, shor_code, steane_code,
 };
 use quantumforge::qec::noise::depolarizing_sweep_with_measurement;
-use quantumforge::StateVector;
 
 #[test]
 fn repetition_codes_expose_stabilizers() {

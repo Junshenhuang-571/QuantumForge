@@ -9,9 +9,10 @@
 //! have hidden that.
 
 use quantumforge::algorithms::{
-    bernstein_vazirani, deutsch_jozsa, gcd, grover_circuit, hea_ansatz, hhl_solve,
-    hhl_solve_general, mc_ry, qaoa_ansatz, qaoa_maxcut, shor_factor, shor_factor_quantum,
-    shor_simulate,
+    SHOR_CIRCUIT_MAX_QUBITS, SHOR_SIM_MAX_QUBITS, ShorError, bernstein_vazirani, deutsch_jozsa,
+    gcd, grover_circuit, hea_ansatz, hhl_solve, hhl_solve_general, mc_ry, mul_mod, pow_mod,
+    qaoa_ansatz, qaoa_maxcut, shor_circuit_plan, shor_factor, shor_factor_quantum,
+    shor_period_finding, shor_residue_bits, shor_sim_plan, shor_simulate,
 };
 use quantumforge::{Circuit, CircuitOp, Complex64, Gate, StateVector};
 
@@ -291,6 +292,185 @@ fn shor_quantum_paths_agree_with_the_classical_factorisation() {
     assert_eq!(unordered(shor_factor_quantum(21)), Some((3, 7)));
     // base 7 modulo 15 has order 4.
     assert_eq!(shor_simulate(15), Some(4));
+}
+
+#[test]
+fn shor_residue_bits_is_wide_enough_for_every_residue() {
+    assert_eq!(shor_residue_bits(0), 2);
+    assert_eq!(shor_residue_bits(2), 2);
+    assert_eq!(shor_residue_bits(4), 2);
+    assert_eq!(shor_residue_bits(7), 3);
+    assert_eq!(shor_residue_bits(8), 3);
+    assert_eq!(shor_residue_bits(9), 4);
+    assert_eq!(shor_residue_bits(255), 8);
+    assert_eq!(shor_residue_bits(256), 8);
+    assert_eq!(shor_residue_bits(257), 9);
+    assert_eq!(shor_residue_bits(1024), 10);
+    assert_eq!(shor_residue_bits(1025), 11);
+    assert_eq!(shor_residue_bits(u64::MAX), 64);
+
+    // Every work register must address all of 0..n-1; a clamp that stopped at
+    // 6 bits is exactly why n >= 64 used to be silently truncated.
+    for n in [4u64, 15, 63, 64, 255, 256, 257, 1023, 4096] {
+        let f_bits = shor_residue_bits(n);
+        assert!(
+            (1u128 << f_bits) >= u128::from(n),
+            "{n} needs {f_bits} bits to hold its residues"
+        );
+    }
+}
+
+#[test]
+fn shor_circuit_plan_scales_the_work_register_with_the_modulus() {
+    let small = shor_circuit_plan(15).expect("15 is representable");
+    assert_eq!((small.x_bits, small.f_bits, small.total_qubits), (8, 4, 13));
+
+    // The old clamps pinned f_bits at 6, so 64 and 4096 planned identically.
+    let medium = shor_circuit_plan(64).expect("64 is representable");
+    assert_eq!(medium.f_bits, 6);
+    let large = shor_circuit_plan(256).expect("256 is representable");
+    assert_eq!(large.f_bits, 8);
+    assert_eq!(large.total_qubits, SHOR_CIRCUIT_MAX_QUBITS);
+    assert!(large.total_qubits > medium.total_qubits);
+
+    match shor_circuit_plan(257) {
+        Err(ShorError::QubitBudgetExceeded {
+            required_qubits,
+            budget_qubits,
+        }) => {
+            assert_eq!(required_qubits, 28);
+            assert_eq!(budget_qubits, SHOR_CIRCUIT_MAX_QUBITS);
+        }
+        other => panic!("257 must be rejected, got {other:?}"),
+    }
+    assert_eq!(
+        shor_circuit_plan(3),
+        Err(ShorError::ModulusTooSmall { modulus: 3 })
+    );
+}
+
+#[test]
+fn shor_period_finding_builds_wider_circuits_instead_of_truncating() {
+    for (n, a, expected_qubits) in [
+        (15u64, 2u64, 13usize),
+        (21, 2, 16),
+        (64, 3, 19),
+        (256, 3, 25),
+    ] {
+        let circuit = shor_period_finding(n, a).expect("within the qubit budget");
+        assert_eq!(circuit.num_qubits(), expected_qubits, "n = {n}");
+        assert!(!circuit.operations().is_empty(), "n = {n}");
+    }
+
+    // n = 512 used to return a plausible-looking 13-qubit circuit whose work
+    // register could not represent a^x mod 512 at all.
+    assert!(matches!(
+        shor_period_finding(512, 2),
+        Err(ShorError::QubitBudgetExceeded { .. })
+    ));
+}
+
+#[test]
+fn shor_period_finding_rejects_bases_that_are_not_units() {
+    assert_eq!(
+        shor_period_finding(15, 3),
+        Err(ShorError::BaseNotCoprime {
+            base: 3,
+            modulus: 15
+        })
+    );
+    assert_eq!(
+        shor_period_finding(15, 15),
+        Err(ShorError::BaseNotCoprime {
+            base: 15,
+            modulus: 15
+        })
+    );
+}
+
+#[test]
+fn shor_sim_plan_keeps_full_precision_until_the_qubit_budget_bites() {
+    for n in [15u64, 33, 63, 100, 128] {
+        let plan = shor_sim_plan(n).expect("small modulus");
+        assert_eq!(plan.f_bits, shor_residue_bits(n), "n = {n}");
+        assert_eq!(plan.x_bits, 2 * plan.f_bits, "n = {n}");
+        assert!(
+            plan.exact_resolution,
+            "n = {n} must resolve its period exactly"
+        );
+    }
+
+    // Past the exact region the control register is shortened, but the work
+    // register still never loses a bit and the plan says so instead of lying.
+    let squeezed = shor_sim_plan(255).expect("within the amplitude budget");
+    assert_eq!(squeezed.f_bits, shor_residue_bits(255));
+    assert!(!squeezed.exact_resolution);
+    assert!(squeezed.total_qubits <= SHOR_SIM_MAX_QUBITS);
+    assert_eq!(squeezed.amplitudes, 1u128 << squeezed.total_qubits);
+
+    match shor_sim_plan(2049) {
+        Err(ShorError::QubitBudgetExceeded {
+            required_qubits,
+            budget_qubits,
+        }) => {
+            assert_eq!(required_qubits, 24);
+            assert_eq!(budget_qubits, SHOR_SIM_MAX_QUBITS);
+        }
+        other => panic!("2049 must be rejected, got {other:?}"),
+    }
+    assert_eq!(shor_simulate(2049), None);
+}
+
+#[test]
+fn shor_simulate_recovers_periods_the_capped_registers_used_to_miss() {
+    // The 12-qubit control clamp plus the `> 20` rejection made every one of
+    // these return None or report a period the registers could not resolve.
+    for (n, expected) in [
+        (15u64, 4u64),
+        (21, 6),
+        (33, 10),
+        (35, 12),
+        (121, 110),
+        (255, 8),
+        (323, 72),
+    ] {
+        assert_eq!(shor_simulate(n), Some(expected), "period of 2 modulo {n}");
+    }
+}
+
+#[test]
+fn shor_factor_quantum_rotates_bases_until_one_splits_n() {
+    // All of these returned None before the base rotation: the first coprime
+    // base always produced a trivial square root of one.
+    for n in [4u64, 6, 9, 25, 33, 49, 121, 511] {
+        let (p, q) = shor_factor_quantum(n).unwrap_or_else(|| panic!("{n} must factor"));
+        assert!(p > 1 && q > 1 && p * q == n, "{n} -> ({p}, {q})");
+    }
+}
+
+#[test]
+fn shor_factor_quantum_handles_moduli_above_32_bits() {
+    // 131071 * 131073 = 2^34 - 1. Every intermediate product in `(x * a) % n`
+    // overflows u64 here, so this only holds with the safe modular arithmetic.
+    let n = 17_179_869_183u64;
+    assert_eq!(n, 131_071 * 131_073);
+    let (p, q) = shor_factor_quantum(n).expect("2^34 - 1 factors");
+    assert!(p > 1 && q > 1 && p * q == n, "{n} -> ({p}, {q})");
+}
+
+#[test]
+fn mul_mod_and_pow_mod_stay_exact_past_32_bits() {
+    // With M = u64::MAX and modulus M - 58 we have M = 58 (mod M - 58), so
+    // M * M = 3364 there; a plain `(a * b) % m` would have wrapped first.
+    let modulus = u64::MAX - 58;
+    assert_eq!(mul_mod(u64::MAX, u64::MAX, modulus), 58 * 58);
+    assert_eq!(pow_mod(2, 33, modulus), 8_589_934_592);
+    // 2^34 = 1 (mod 2^34 - 1), a modulus far past 2^32.
+    assert_eq!(pow_mod(2, 34, (1u64 << 34) - 1), 1);
+    assert_eq!(pow_mod(2, 10, 1000), 24);
+    assert_eq!(pow_mod(3, 0, 7), 1);
+    assert_eq!(mul_mod(7, u64::MAX, 1), 0);
+    assert_eq!(pow_mod(7, 5, 0), 0);
 }
 
 // ---------------------------------------------------------------- QAOA

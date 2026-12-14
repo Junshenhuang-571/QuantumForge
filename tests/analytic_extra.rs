@@ -69,7 +69,10 @@ fn simplifier_max_passes_is_configurable() {
     let mut simplifier = Simplifier::default();
     simplifier.set_max_passes(8);
     let simplified = simplifier
-        .simplify(&ScalarExpr::Add(vec![symbol("x"), ScalarExpr::Exact(ExactComplex::ZERO)]))
+        .simplify(&ScalarExpr::Add(vec![
+            symbol("x"),
+            ScalarExpr::Exact(ExactComplex::ZERO),
+        ]))
         .expect("simplification");
     assert_ne!(simplified, ScalarExpr::Symbol(String::new()));
 }

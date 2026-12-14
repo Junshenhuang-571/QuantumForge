@@ -1,9 +1,9 @@
 //! Coverage for the dimension-aware linear-algebra layer (`quantum` module).
 
+use quantumforge::Complex64;
 use quantumforge::quantum::{
     HilbertSpace, Ket, Observable, Operator, SparseKet, SparseObservable, SparseOperator,
 };
-use quantumforge::Complex64;
 
 fn one_qubit() -> HilbertSpace {
     HilbertSpace::qubits(1).expect("1-qubit space")
@@ -25,8 +25,11 @@ fn hilbert_space_metadata_and_tensor() {
 #[test]
 fn ket_normalisation_and_bra_accessors() {
     let space = one_qubit();
-    let mut ket = Ket::new(space.clone(), vec![Complex64::new(2.0, 0.0), Complex64::ZERO])
-        .expect("ket");
+    let mut ket = Ket::new(
+        space.clone(),
+        vec![Complex64::new(2.0, 0.0), Complex64::ZERO],
+    )
+    .expect("ket");
     assert_eq!(ket.space().dimension(), 2);
     assert_eq!(ket.amplitudes().len(), 2);
 

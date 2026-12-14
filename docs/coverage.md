@@ -23,75 +23,105 @@ scripts respectively (both listed explicitly in the script rather than implied).
 ## Line coverage
 
 One `cargo tarpaulin --lib --tests --out Stdout --timeout 600` run on `main`
-commit `64d5040`, 2026-12-07. Toolchain rustc 1.95.0-nightly
+commit `621e7ac`, 2026-12-07. Toolchain rustc 1.95.0-nightly
 (de6d33c03 2026-01-28), Windows, debug profile, default features. `--lib
 --tests` covers library unit tests and integration suites; examples and
 doctests are **not** included. The 600-second timeout is mandatory rather than
 cosmetic: the first attempt at the default 60-second limit failed on
 `pauli_native_step_scales_to_the_surface_code`, and at 600 seconds the run
-completes in about 31 minutes.
+completes in about 40 minutes.
 
-**Overall: 77.02% — 14628 of 18993 lines.**
+**Overall: 87.41% — 16624 of 19018 lines**, Wilson 95% CI [86.93, 87.88].
+
+> Denominator hygiene. Tarpaulin counts every `.rs` file it can reach, including
+> files a build script wrote. An earlier campaign the same day left a scratch
+> target directory (`target_verify/`) whose two generated `codegen.rs` files —
+> 128 lines, zero coverage by construction — were being folded into the
+> denominator. That directory was removed before this run, so the denominator
+> here is source-only and 128 lines smaller than the previous report. Reproduce
+> with a clean target tree, or the percentage drifts without the code changing.
 
 > The worktree carried one uncommitted edit during this run (`src/bin/main.rs`,
 > CLI overwrite-policy guard). `--lib --tests` does not build binary targets, so
 > that file is outside the measured denominator.
 
-> Tarpaulin reported `+0.01%` relative to its own previous baseline. Percentages
-> from other commits, branches or toolchains are not directly comparable: the
-> denominator moved 16952 → 17717 → 18993 lines as QML, reservoir, experiment,
-> compiler and assurance code was added. Compare absolute `covered/total` too.
+### Previous run (2026-12-07, commit `64d5040`)
 
-### Previous run (2026-11-30)
+The campaign earlier the same day reported **77.02% — 14628 of 18993 lines**
+(CI [76.41, 77.61]) with the identical command, toolchain and platform. Against
+it this run adds **+10.39 percentage points**, 1996 covered lines and 25
+instrumented lines, the denominator growth being the QASM arity validation
+added in `621e7ac`. Module counts were not re-derived for that campaign and must
+not be attributed to it.
 
-The campaign before this one ran on `main` commit `2fe6920`, 2026-11-30, with
-the same command, toolchain and platform: **74.52% — 13203 of 17717 lines**,
-reported by tarpaulin as `+1.04%` against *its* predecessor. Between the two
-runs the crate gained 1276 instrumented lines and 1425 covered lines, a net
-+2.50 percentage points. The per-module tables below are the 2026-11-30
-snapshot: the 2026-12-07 run reported the aggregate only, so module counts were
-not re-derived and must not be attributed to `64d5040`.
+### Original baseline (2026-11-30, commit `2fe6920`)
+
+The first campaign of this series ran on `main` commit `2fe6920`, 2026-11-30,
+with the same command, toolchain and platform: **74.52% — 13203 of 17717
+lines**, reported by tarpaulin as `+1.04%` against *its* predecessor. The crate
+has since gained 1301 instrumented lines and 3421 covered lines, a net **+12.89
+percentage points**.
+
+> Percentages from other commits, branches or toolchains are not directly
+> comparable: the denominator moved 16952 → 17717 → 18993 → 19018 lines as QML,
+> reservoir, experiment, compiler and assurance code was added. Compare absolute
+> `covered/total` too.
+
+### What moved between 77.02% and 87.41%
+
+Commit `621e7ac` is test-only apart from one library file. Twelve integration
+suites were added (1692 insertions): `tests/repl_matrix.rs` and
+`tests/repl_deep.rs` drive the REPL command surface through the real `qf`
+binary; `tests/cli_matrix.rs` and `tests/cli_device.rs` exercise the CLI option
+matrix and the `--topology` device paths; `tests/api_breadth.rs`,
+`tests/exact_core.rs`, `tests/linear_extra.rs`, `tests/analytic_extra.rs`,
+`tests/modules_extra.rs`, `tests/qec_extra.rs`, `tests/qasm_errors.rs` and
+`tests/render_extra.rs` reach public APIs that no earlier test referenced —
+`ExactStateVector`, the `Ket`/`Bra`/`Operator`/`SparseOperator` family, the
+symbolic analysis core, MBQC compilation, HHL and Shor entry points, rotated
+surface-code search, and `Circuit::to_svg`.
+
+One library change rides along, and it is a correctness fix rather than a
+coverage device: `src/qasm.rs` now rejects a builtin gate applied to the wrong
+number of qubits, and a parameterised gate given the wrong number of parameters,
+with a `QasmError` instead of panicking on an out-of-range index. `rz q[0]` and
+`ccx q[0], q[1]` previously aborted; both are now rejected by the parser and
+covered by `tests/qasm_errors.rs`.
 
 ### Lowest coverage
 
-Counts in this section and the two that follow are the 2026-11-30 snapshot
-(commit `2fe6920`); see the note above.
+Same campaign as the aggregate (`621e7ac`, 2026-12-07); counts are per file.
 
-| file | covered/total | note |
-|---|---|---|
-| `src/hardware.rs` | 114/234 | provider scaffolds behind feature flags |
-| `src/repl/state.rs` | 1179/2207 | 2207 lines of dispatch |
-| `src/bin/main.rs` | 527/965 | CLI paths only partly exercised |
-| `src/mbqc.rs` | 281/513 | measurement-based QC |
-| `src/qec/surface.rs` | 159/277 | long-tail decoder paths |
-| `src/algorithms.rs` | 395/636 | 15 builder tests exist; many helpers remain |
+| file | covered/total | rate | note |
+|---|---|---|---|
+| `src/hardware.rs` | 170/234 | 72.7% | provider scaffolds behind feature flags |
+| `src/tensor_network.rs` | 654/845 | 77.4% | MPS/DMRG long tail, VRAM introspection |
+| `src/qasm.rs` | 444/568 | 78.2% | grammar errors and IR validation branches |
+| `src/gradients.rs` | 149/188 | 79.3% | finite-difference helpers |
+| `src/algorithms.rs` | 508/636 | 79.9% | 15 builder tests exist; many helpers remain |
+| `src/repl/state.rs` | 1838/2207 | 83.3% | 2207 lines of command dispatch |
+| `src/analytic.rs` | 1434/1704 | 84.2% | simplifier and assumption branches |
 
-`src/qec/mwpm.rs` is no longer in this table: it moved from 94/243 to
-**124/131 (94.7%)** after the public-API assurance tests. The decoder is still
-documented as a heuristic, not a general exact decoder.
+`src/qec/mwpm.rs` and `src/mbqc.rs` left this table: they moved to **125/131
+(95.4%)** and **480/513 (93.6%)** once the public-API suites reached the
+decoder and the MBQC compiler. The decoder is still documented as a heuristic,
+not a general exact decoder.
 
 `src/algorithms.rs` is no longer "untested": `tests/algorithms.rs` adds 15 tests,
-and `tests/qft_qpe.rs` verifies the corrected QFT/QPE conventions. The remaining
+`tests/qft_qpe.rs` verifies the corrected QFT/QPE conventions, and
+`tests/api_breadth.rs` now drives the Shor and HHL entry points. The remaining
 uncovered lines are mostly helper branches, not the QFT/QPE defect that was
 fixed in commit `a643860`.
 
-### New QML surfaces
-
-| file | covered/total | |
-|---|---|---|
-| `src/experiment.rs` | 25/25 | full provenance round-trip |
-| `src/qrc.rs` | 120/131 | reservoir and ridge readout |
-| `src/qml.rs` | 257/300 | kernels, PSD repair, QFIM and QNG |
-| `src/noise_model.rs` | 214/245 | unchanged from the earlier campaign |
-| `src/chemistry.rs` | 366/389 | unchanged from the earlier campaign |
-
 ### Highest coverage
 
-`qec/gf2.rs` 86/86, `experiment.rs` 25/25, `simulation_plan.rs` 20/23,
+`qec/gf2.rs` 86/86, `experiment.rs` 25/25, `qec/codes.rs` 134/134,
 `subscore.rs` 464/469 (98.9%), `qaoa_transfer.rs` 293/299 (98.0%),
-`qec/codes.rs` 131/134, `noisy_optimizer.rs` 145/149, `collisional.rs` 31/32,
-`mps_qaoa.rs` 213/223, `thermal.rs` 134/142, `stabilizer.rs` 116/130 (89.2%),
-`qrc.rs` 120/131 (91.6%), `qml.rs` 257/300 (85.7%).
+`noisy_optimizer.rs` 145/149 (97.3%), `collisional.rs` 31/32 (96.9%),
+`mps_qaoa.rs` 216/223 (96.9%), `qec/mwpm.rs` 125/131 (95.4%),
+`thermal.rs` 134/142 (94.4%), `mbqc.rs` 480/513 (93.6%), `qec/surface.rs`
+258/277 (93.1%), `chemistry.rs` 414/447 (92.6%), `qrc.rs` 204/222 (91.9%),
+`stabilizer.rs` 116/130 (89.2%).
 
 `NumericIrError::UnsupportedScalarExpression` is documented as unreachable:
 `ScalarExpr` is a closed enum of thirteen variants and `lower_scalar` handles all
@@ -104,5 +134,5 @@ cargo install cargo-tarpaulin --locked
 cargo tarpaulin --lib --tests --out Stdout --timeout 600
 ```
 
-The run takes roughly 30 minutes because every test binary is rebuilt with
+The run takes roughly 40 minutes because every test binary is rebuilt with
 instrumentation.

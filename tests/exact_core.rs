@@ -1,7 +1,7 @@
 //! Coverage for the exact (rational/surd) state-vector backend in the crate root.
 
-use quantumforge::analytic::Rational;
 use quantumforge::ExactStateVector;
+use quantumforge::analytic::Rational;
 
 #[test]
 fn exact_zero_state_metadata() {

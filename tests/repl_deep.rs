@@ -99,7 +99,11 @@ fn sampling_and_noise_variants() {
 /// Observatory commands across axes and every qubit index.
 #[test]
 fn observables_and_bloch_variants() {
-    let mut lines = vec!["qubits 4".to_string(), "add H[0]".into(), "add Rx[1.1,2]".into()];
+    let mut lines = vec![
+        "qubits 4".to_string(),
+        "add H[0]".into(),
+        "add Rx[1.1,2]".into(),
+    ];
     for axis in ["X", "Y", "Z"] {
         for q in 0..4 {
             lines.push(format!("expect {axis} {q}"));
@@ -118,7 +122,12 @@ fn observables_and_bloch_variants() {
 /// Noise-channel constructors: all four kinds, with and without beta.
 #[test]
 fn channel_variants() {
-    let mut lines = vec!["qubits 2".to_string(), "add H[0]".into(), "run".into(), "noisy".into()];
+    let mut lines = vec![
+        "qubits 2".to_string(),
+        "add H[0]".into(),
+        "run".into(),
+        "noisy".into(),
+    ];
     for kind in ["dep", "ad", "pd", "th"] {
         lines.push(format!("channel {kind} 0.1 0.2"));
         lines.push(format!("channel {kind} 0.3 0.05 0.7"));
@@ -189,7 +198,17 @@ fn mbqc_variants() {
 #[test]
 fn anneal_variants() {
     let mut lines = vec!["qubits 3".to_string()];
-    for name in ["zz", "tfim", "heisenberg", "heisenberg2d", "ising", "ising2d", "ising3d", "xxz", "hubbard"] {
+    for name in [
+        "zz",
+        "tfim",
+        "heisenberg",
+        "heisenberg2d",
+        "ising",
+        "ising2d",
+        "ising3d",
+        "xxz",
+        "hubbard",
+    ] {
         lines.push(format!("anneal {name}"));
     }
     lines.push("anneal".into());

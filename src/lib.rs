@@ -452,6 +452,7 @@ pub mod experimental {
 #[cfg(feature = "llvm")]
 pub mod llvm_backend;
 pub mod mbqc;
+pub mod monitored_circuits;
 pub mod mps_qaoa;
 pub mod noise_model;
 pub mod noisy_optimizer;

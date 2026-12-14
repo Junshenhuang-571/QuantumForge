@@ -1578,11 +1578,15 @@ pub mod python_bindings {
         }
     }
 
+    fn shor_error(error: crate::algorithms::ShorError) -> PyErr {
+        PyErr::new::<pyo3::exceptions::PyValueError, _>(error.to_string())
+    }
+
     #[pyfunction]
-    fn shor_period_finding_py(n: u64, a: u64) -> PyCircuit {
-        PyCircuit {
-            inner: crate::algorithms::shor_period_finding(n, a),
-        }
+    fn shor_period_finding_py(n: u64, a: u64) -> PyResult<PyCircuit> {
+        crate::algorithms::shor_period_finding(n, a)
+            .map(|inner| PyCircuit { inner })
+            .map_err(shor_error)
     }
 
     #[pyfunction]

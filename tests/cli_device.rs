@@ -5,7 +5,7 @@
 //! every documented validation error are exercised here.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn binary() -> &'static str {
@@ -33,7 +33,7 @@ fn scratch_dir(tag: &str) -> PathBuf {
 
 const QASM: &str = "OPENQASM 2.0;\ninclude \"qelib1.inc\";\nqreg q[3];\ncreg c[3];\nh q[0];\ncx q[0],q[1];\nrz(0.5) q[2];\ncx q[2],q[1];\nmeasure q -> c;\n";
 
-fn write_inputs(dir: &PathBuf, topology: &str) -> (String, String) {
+fn write_inputs(dir: &Path, topology: &str) -> (String, String) {
     let topology_path = dir.join("device.json");
     let qasm_path = dir.join("circuit.qasm");
     fs::write(&topology_path, topology).expect("write topology");
@@ -52,7 +52,13 @@ fn topology_round_trip_with_directed_cnots() {
         r#"{"num_qubits": 3, "edges": [[0, 1], [1, 2]], "native_gates": ["h", "rz", "cx", "measure"], "directed_cx_edges": [[0, 1], [2, 1]]}"#,
     );
     let (stdout, stderr, code) = run(&[
-        "optimize", "3", "all", "--topology", &topology, "--input", &qasm,
+        "optimize",
+        "3",
+        "all",
+        "--topology",
+        &topology,
+        "--input",
+        &qasm,
     ]);
     assert_eq!(code, 0, "optimize with topology failed: {stderr}");
     assert!(!stdout.trim().is_empty());
@@ -66,7 +72,13 @@ fn topology_aliases_cover_every_native_gate() {
         r#"{"num_qubits": 3, "edges": [[0, 1], [1, 2]], "native_gates": ["IDGate", "X", "Y", "Z", "H", "Sdg", "Tdg", "rx", "ry", "rz", "cx", "cz", "swap", "measure", "conditional"]}"#,
     );
     let (stdout, stderr, code) = run(&[
-        "optimize", "3", "conservative", "--topology", &topology, "--input", &qasm,
+        "optimize",
+        "3",
+        "conservative",
+        "--topology",
+        &topology,
+        "--input",
+        &qasm,
     ]);
     assert_eq!(code, 0, "alias topology rejected: {stderr}");
     assert!(!stdout.trim().is_empty());
@@ -75,7 +87,7 @@ fn topology_aliases_cover_every_native_gate() {
 #[test]
 fn topology_with_verify_and_compare() {
     let dir = scratch_dir("verify");
-    let (topology, qasm) = write_inputs(
+    let (topology, _qasm) = write_inputs(
         &dir,
         r#"{"num_qubits": 3, "edges": [[0, 1], [1, 2]], "native_gates": ["h", "rz", "cx", "measure"], "directed_cx_edges": [[0, 1], [1, 2]]}"#,
     );
@@ -108,9 +120,21 @@ fn topology_rejects_malformed_documents() {
     let cases: &[(&str, &str, &str)] = &[
         ("no_qubits", r#"{"edges": [[0, 1]]}"#, "num_qubits"),
         ("no_edges", r#"{"num_qubits": 3}"#, "edges"),
-        ("edge_out_of_range", r#"{"num_qubits": 3, "edges": [[0, 7]]}"#, "outside"),
-        ("self_loop", r#"{"num_qubits": 3, "edges": [[1, 1]]}"#, "itself"),
-        ("duplicate_edge", r#"{"num_qubits": 3, "edges": [[0, 1], [1, 0]]}"#, "duplicate"),
+        (
+            "edge_out_of_range",
+            r#"{"num_qubits": 3, "edges": [[0, 7]]}"#,
+            "outside",
+        ),
+        (
+            "self_loop",
+            r#"{"num_qubits": 3, "edges": [[1, 1]]}"#,
+            "itself",
+        ),
+        (
+            "duplicate_edge",
+            r#"{"num_qubits": 3, "edges": [[0, 1], [1, 0]]}"#,
+            "duplicate",
+        ),
         (
             "unknown_gate",
             r#"{"num_qubits": 3, "edges": [[0, 1]], "native_gates": ["frobnicate"]}"#,
@@ -131,17 +155,19 @@ fn topology_rejects_malformed_documents() {
             r#"{"num_qubits": 3, "edges": [[0, 1]], "native_gates": ["h"], "directed_cx_edges": [[0, 1]]}"#,
             "omits 'cx'",
         ),
-        (
-            "not_json",
-            "not json at all",
-            "invalid topology JSON",
-        ),
+        ("not_json", "not json at all", "invalid topology JSON"),
     ];
     for (tag, document, needle) in cases {
         let dir = scratch_dir(tag);
         let (topology, qasm) = write_inputs(&dir, document);
         let (_, stderr, code) = run(&[
-            "optimize", "3", "all", "--topology", &topology, "--input", &qasm,
+            "optimize",
+            "3",
+            "all",
+            "--topology",
+            &topology,
+            "--input",
+            &qasm,
         ]);
         assert_ne!(code, 0, "topology case {tag} unexpectedly succeeded");
         assert!(
@@ -156,7 +182,13 @@ fn topology_qubit_count_must_match_command() {
     let dir = scratch_dir("mismatch");
     let (topology, qasm) = write_inputs(&dir, r#"{"num_qubits": 4, "edges": [[0, 1]]}"#);
     let (_, stderr, code) = run(&[
-        "optimize", "3", "all", "--topology", &topology, "--input", &qasm,
+        "optimize",
+        "3",
+        "all",
+        "--topology",
+        &topology,
+        "--input",
+        &qasm,
     ]);
     assert_ne!(code, 0);
     assert!(stderr.contains("topology declares"), "stderr: {stderr}");

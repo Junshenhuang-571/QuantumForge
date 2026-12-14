@@ -4,8 +4,8 @@
 //! code, so its branches are exercised here directly to keep the renderer from
 //! rotting silently.
 
-use quantumforge::qasm::parse_qasm;
 use quantumforge::Circuit;
+use quantumforge::qasm::parse_qasm;
 
 #[test]
 fn empty_circuit_renders_placeholder() {

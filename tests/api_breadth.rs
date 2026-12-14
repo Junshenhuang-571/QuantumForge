@@ -6,10 +6,10 @@
 use std::collections::HashMap;
 
 use quantumforge::mbqc::{
-    compile_cnot, compile_circuit, compile_single_qubit, extract_output_state, ClusterState,
-    MeasurementBasis, MeasurementPattern, MeasurementStep,
+    ClusterState, MeasurementBasis, MeasurementPattern, MeasurementStep, compile_circuit,
+    compile_cnot, compile_single_qubit, extract_output_state,
 };
-use quantumforge::{parse_circuit, StateVector};
+use quantumforge::{StateVector, parse_circuit};
 
 fn step(qubit: usize, depends_on_x: Vec<usize>) -> MeasurementStep {
     MeasurementStep {
@@ -93,9 +93,11 @@ fn mbqc_dependency_checker_rejects_structural_errors() {
     assert!(cycle.check_dependencies(cluster.qubits).is_err());
 
     // empty pattern is trivially fine
-    assert!(MeasurementPattern::new()
-        .check_dependencies(cluster.qubits)
-        .is_ok());
+    assert!(
+        MeasurementPattern::new()
+            .check_dependencies(cluster.qubits)
+            .is_ok()
+    );
 }
 
 #[test]
@@ -118,13 +120,18 @@ fn mbqc_output_extraction_projects_measured_qubits() {
 
 #[test]
 fn shor_period_finding_builds_factorisation_circuits() {
-    for (n, base) in [(15u64, 2u64), (21, 2), (9, 3)] {
-        let circuit = quantumforge::algorithms::shor_period_finding(n, base);
+    for (n, base) in [(15u64, 2u64), (21, 2), (9, 2)] {
+        let circuit = quantumforge::algorithms::shor_period_finding(n, base)
+            .expect("these moduli fit the qubit budget");
         assert!(
             !circuit.operations().is_empty(),
             "period-finding circuit for n={n} has no operations"
         );
     }
+
+    // base 3 is not a unit modulo 9, so exponentiation is not a permutation
+    // there; the builder now says so instead of emitting a broken circuit.
+    assert!(quantumforge::algorithms::shor_period_finding(9, 3).is_err());
 }
 
 #[test]
@@ -145,9 +152,7 @@ fn hhl_general_solver_covers_matrix_sizes() {
 
 #[test]
 fn transpilers_emit_provider_formats() {
-    use quantumforge::hardware::transpile::{
-        to_ionq_json, to_openqasm, to_qiskit_json, to_quil,
-    };
+    use quantumforge::hardware::transpile::{to_ionq_json, to_openqasm, to_qiskit_json, to_quil};
 
     let circuit =
         parse_circuit("Circuit[H[0], CNOT[0,1], Rx[0.5,1], Measure[0,0]]").expect("parses");

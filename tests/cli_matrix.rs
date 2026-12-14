@@ -27,11 +27,7 @@ fn run(args: &[&str]) -> (String, String, i32) {
 }
 
 fn scratch_dir(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "qf_cli_matrix_{}_{}",
-        tag,
-        std::process::id()
-    ));
+    let dir = std::env::temp_dir().join(format!("qf_cli_matrix_{}_{}", tag, std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).expect("create scratch dir");
     dir
@@ -54,7 +50,14 @@ fn compile_option_matrix() {
     // compile with explicit output file, then again without --force
     let output = dir.join("out.json");
     let output_arg = output.to_string_lossy().into_owned();
-    let (_, stderr, code) = run(&["compile", "--input", &input_arg, "--output", &output_arg, "--force"]);
+    let (_, stderr, code) = run(&[
+        "compile",
+        "--input",
+        &input_arg,
+        "--output",
+        &output_arg,
+        "--force",
+    ]);
     assert_eq!(code, 0, "forced compile failed: {stderr}");
     assert!(output.exists(), "compiled IR not written");
 
@@ -65,7 +68,14 @@ fn compile_option_matrix() {
         "overwrite rejection message: {stderr}"
     );
 
-    let (_, _, code) = run(&["compile", "--input", &input_arg, "--output", &output_arg, "--force"]);
+    let (_, _, code) = run(&[
+        "compile",
+        "--input",
+        &input_arg,
+        "--output",
+        &output_arg,
+        "--force",
+    ]);
     assert_eq!(code, 0, "overwrite with --force must succeed");
 
     // --no-optimize and --schedule change the emitted program
@@ -110,13 +120,19 @@ fn optimize_option_matrix() {
     // every single-qubit gate name the optimizer knows about
     let gates = "Circuit[X[0], Y[0], Z[0], H[0], S[0], Sdg[0], T[0], Tdg[0], Rx[0.1,0], Ry[0.2,0], Rz[0.3,0], CNOT[0,1], CZ[0,2], SWAP[1,2]]";
     let (stdout, stderr, code) = run(&["optimize", "3", "all", gates]);
-    assert!(!stderr.contains("panicked at"), "optimize all panicked: {stderr}");
+    assert!(
+        !stderr.contains("panicked at"),
+        "optimize all panicked: {stderr}"
+    );
     assert!(code == 0 || code == 2, "optimize all exit {code}: {stderr}");
     assert!(!stdout.is_empty() || code == 2, "optimize emitted nothing");
 
     // conservative mode + line topology
-    let (stdout, stderr, code) = run(&["optimize", "3", "conservative", "--line", circuit]);
-    assert!(!stderr.contains("panicked at"), "conservative panicked: {stderr}");
+    let (_, stderr, code) = run(&["optimize", "3", "conservative", "--line", circuit]);
+    assert!(
+        !stderr.contains("panicked at"),
+        "conservative panicked: {stderr}"
+    );
     assert!(code == 0 || code == 2, "conservative exit {code}: {stderr}");
 
     // verify (equivalence checking) and compare (two candidates + report)
@@ -125,23 +141,50 @@ fn optimize_option_matrix() {
     assert!(code == 0 || code == 2, "verify exit {code}: {stderr}");
 
     let (_, stderr, code) = run(&[
-        "optimize", "3", "all", "--verify", "--compare", "--report", &report_arg, circuit,
+        "optimize",
+        "3",
+        "all",
+        "--verify",
+        "--compare",
+        "--report",
+        &report_arg,
+        circuit,
     ]);
-    assert!(!stderr.contains("panicked at"), "compare panicked: {stderr}");
+    assert!(
+        !stderr.contains("panicked at"),
+        "compare panicked: {stderr}"
+    );
     assert!(code == 0 || code == 2, "compare exit {code}: {stderr}");
     assert!(report.exists(), "comparison report not written");
 
     // thermal noise model needs the report sink
     let (_, stderr, code) = run(&[
-        "optimize", "3", "all", "--thermal", "1000", "500", "0.01", "1", "0.5", "--report",
-        &report_arg, "--force", circuit,
+        "optimize",
+        "3",
+        "all",
+        "--thermal",
+        "1000",
+        "500",
+        "0.01",
+        "1",
+        "0.5",
+        "--report",
+        &report_arg,
+        "--force",
+        circuit,
     ]);
-    assert!(!stderr.contains("panicked at"), "thermal panicked: {stderr}");
+    assert!(
+        !stderr.contains("panicked at"),
+        "thermal panicked: {stderr}"
+    );
     assert!(code == 0 || code == 2, "thermal exit {code}: {stderr}");
 
     // qasm output format
     let (stdout, stderr, code) = run(&["optimize", "3", "all", "--format", "qasm", circuit]);
-    assert!(!stderr.contains("panicked at"), "qasm format panicked: {stderr}");
+    assert!(
+        !stderr.contains("panicked at"),
+        "qasm format panicked: {stderr}"
+    );
     assert!(code == 0 || code == 2, "qasm format exit {code}: {stderr}");
     assert!(!stdout.is_empty() || code == 2);
 
@@ -180,8 +223,26 @@ fn optimize_option_matrix() {
         vec!["optimize", "3", "all", "--thermal", "a", "b", "c", "d", "e"],
         vec!["optimize", "3", "all", "--compare", circuit],
         vec!["optimize", "3", "all", "--verify", "--compare", circuit],
-        vec!["optimize", "3", "all", "--input", source_arg.as_str(), circuit],
-        vec!["optimize", "3", "all", "--thermal", "1000", "500", "0.01", "1", "0.5", circuit],
+        vec![
+            "optimize",
+            "3",
+            "all",
+            "--input",
+            source_arg.as_str(),
+            circuit,
+        ],
+        vec![
+            "optimize",
+            "3",
+            "all",
+            "--thermal",
+            "1000",
+            "500",
+            "0.01",
+            "1",
+            "0.5",
+            circuit,
+        ],
     ];
     for args in cases {
         let (_, stderr, code) = run(&args);
@@ -232,9 +293,6 @@ fn jit_eval_and_misc_matrix() {
             !stderr.contains("panicked at"),
             "panic for {args:?}:\n{stderr}"
         );
-        assert!(
-            code != 101,
-            "unexpected panic exit for {args:?}\n{stderr}"
-        );
+        assert!(code != 101, "unexpected panic exit for {args:?}\n{stderr}");
     }
 }

@@ -1,9 +1,9 @@
 //! Coverage for the backend, layout, and schedule helper surfaces.
 
 use quantumforge::analytic::PauliSum;
-use quantumforge::aqc::{mixed_basis_driver, AdiabaticSchedule};
+use quantumforge::aqc::{AdiabaticSchedule, mixed_basis_driver};
 use quantumforge::hardware::local::LocalBackend;
-use quantumforge::optimizer::{route_to_hardware, CouplingMap};
+use quantumforge::optimizer::{CouplingMap, try_route_to_hardware};
 use quantumforge::qec::noise::PauliNoise;
 use quantumforge::vqt::exact_free_energy;
 use quantumforge::{Circuit, Gate};
@@ -33,7 +33,11 @@ fn pauli_noise_total_matches_requested_strength() {
 fn grid_coupling_map_layout() {
     let grid = CouplingMap::grid(2, 2);
     assert_eq!(grid.num_qubits, 4);
-    assert_eq!(grid.edges.len(), 4, "2x2 grid has four nearest-neighbour edges");
+    assert_eq!(
+        grid.edges.len(),
+        4,
+        "2x2 grid has four nearest-neighbour edges"
+    );
 }
 
 #[test]
@@ -42,14 +46,15 @@ fn routing_inserts_swaps_for_distant_pair() {
     let mut circuit = Circuit::new();
     circuit.push(Gate::H, 0);
     circuit.cnot(0, 2);
-    let swaps = route_to_hardware(&mut circuit, &coupling);
+    let swaps = try_route_to_hardware(&mut circuit, &coupling).expect("linear chain is routable");
     assert!(swaps <= 4, "routing must stay bounded on a 3-qubit chain");
 }
 
 #[test]
 fn adiabatic_schedule_endpoints() {
-    let schedule = AdiabaticSchedule::from_dense(1, vec![1.0, 0.0, 0.0, -1.0], vec![0.0, 0.0, 0.0, 0.0])
-        .expect("schedule");
+    let schedule =
+        AdiabaticSchedule::from_dense(1, vec![1.0, 0.0, 0.0, -1.0], vec![0.0, 0.0, 0.0, 0.0])
+            .expect("schedule");
     assert!(schedule.s_at(0.0).is_finite());
     assert!(schedule.s_at(1.0).is_finite());
 }
