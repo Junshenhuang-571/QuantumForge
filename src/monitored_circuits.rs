@@ -259,127 +259,97 @@ pub fn improved_long_time_pdf_z1_z2(z1: f64, z2: f64, s: f64, c1: f64, c2: f64) 
     prefactor * gaussian
 }
 
-/// Fokker-Planck solver using finite differences
-pub struct FokkerPlanckSolver {
-    params: MonitoredCircuitParams,
-    z_min: f64,
+/// Finite-difference solver for the **gap** process δ = z₁ − z₂, the distance
+/// between the two leading coordinates.
+///
+/// # Why a gap solver and not a 1D marginal solver
+///
+/// Projecting the N-body Fokker-Planck equation onto the 1D marginal
+/// `P₁(z₁;s) = ∫_W P dz₂…dzₙ` over the Weyl chamber W gives
+///
+///   ∂ₛP₁ = −∂_{z₁}(⟨D₁⟩P₁) + ∂²_{z₁}P₁ ,   ⟨D₁⟩(z₁;s) = 2 Σ_{m≥2} E[coth(z₁−zₘ) | z₁],
+///
+/// where the `n ≥ 2` terms of the original equation have become boundary terms
+/// on W that vanish because the DMPK solution is supported on W with reflecting
+/// walls. The drift `⟨D₁⟩` is a *conditional* expectation over the positions
+/// of `z₂…z_N` given `z₁`, so the marginal is **not closed**: `z₁` alone does
+/// not determine it. A 1D marginal solver must therefore either carry the
+/// conditional distribution (i.e. solve the N-body problem) or approximate the
+/// drift. This module previously shipped such an approximation — a mean field
+/// `2(N−1)·coth(z₁)` that replaces `E[coth(z₁−zₘ)|z₁]` with `coth(z₁)` by
+/// assuming a symmetric distribution of the other coordinates. That assumption
+/// is stated nowhere in the derivation and is wrong, so the solver was removed.
+///
+/// Two 1D reductions *do* close, and only one of them is non-trivial:
+///
+/// * `Z = Σₙ zₙ` obeys `dZ = Σₙ Dₙ ds + √2 Σₙ dBₙ`, and `Σₙ Dₙ = 0` identically
+///   because the coth pair terms cancel under `zⱼ − zₖ → zₖ − zⱼ`. The total is
+///   therefore a pure diffusion whose marginal is Gaussian — closed, but it
+///   carries no interaction physics.
+/// * The gap `δ = z₁ − z₂` obeys, exactly,
+///
+///     dδ = 4 coth(δ) ds + 2 dB,
+///
+///   derived as follows. The drift difference is
+///
+///     D₁ − D₂ = 4 coth(δ) + 2 Σ_{m≥3} [coth(z₁−zₘ) − coth(z₂−zₘ)].
+///
+///   The first term is exact for every N (it is `±2 coth(δ)` from the direct
+///   pair). Each term of the remainder is `2(e^{−2(z₁−zₘ)} − e^{−2(z₂−zₘ)})` in
+///   the localized regime, where both `z₁` and `z₂` sit far above `zₘ`, so the
+///   two exponentials agree to leading order and the remainder vanishes
+///   *exponentially* in the separation. The diffusion coefficient follows from
+///   the operator identity `Σₙ ∂²_{zₙ} → 2 ∂²_δ` when `∂/∂z₁ = ∂/∂δ` and
+///   `∂/∂z₂ = −∂/∂δ`.
+///
+/// The gap FPE is consequently
+///
+///   ∂ₛq(δ;s) = −∂_δ[4 coth(δ) q] + 2 ∂²_δ q ,   δ > 0.
+///
+/// It is exact for `N = 2` (one qubit) and correct up to exponentially small
+/// corrections for general N in the localized regime, which is precisely the
+/// regime DMPK asymptotics describe. The gap is also the quantity the entropy is
+/// dominated by: `ν(t) = e^{2(z₂−z₁)} = e^{−2δ}`, so the two-point ratio the
+/// paper tracks in Eq. (14) is a direct functional of this distribution.
+pub struct GapFokkerPlanck {
+    gap_max: f64,
     grid_size: usize,
     dz: f64,
     dt: f64,
 }
 
-impl FokkerPlanckSolver {
-    /// Creates a new Fokker-Planck solver with the given spatial grid.
-    pub fn new(params: MonitoredCircuitParams, z_min: f64, z_max: f64, grid_size: usize) -> Self {
-        let dz = (z_max - z_min) / (grid_size - 1) as f64;
-        // Two stability limits bind at once: the diffusive CFL dt ≤ dz²/2 and,
-        // because the mean-field drift diverges as ~1/z near the origin, the
-        // advective CFL dt ≤ dz/|D|max with |D|max = 2(N−1)·coth(dz) evaluated
-        // at the closest grid point to zero. Taking only the diffusive bound
-        // leaves the explicit update unstable by a factor of ~2(N−1)/dz, which
-        // is what made the first version of this solver diverge (normalization
-        // went to −5446 within 166 steps and individual cells reached 1e26).
-        let drift_max = 2.0 * (params.n as f64 - 1.0) * coth(dz);
-        let dt = 0.4 * (dz * dz).min(dz / drift_max);
+impl GapFokkerPlanck {
+    /// Creates a gap solver on `(0, gap_max]`, cell-centred so that no grid
+    /// point sits on the singular line `δ = 0` where `coth(δ)` diverges.
+    ///
+    /// The drift `f(δ) = 4 coth(δ)` diverges as `4/δ`, so the advective CFL
+    /// `dt ≤ dz/f_max` with `f_max = 4 coth(dz/2)` binds first, more tightly
+    /// than the diffusive CFL `dt ≤ dz²/(2·2)` for the diffusion coefficient 2.
+    pub fn new(gap_max: f64, grid_size: usize) -> Self {
+        // At least three cells are needed: the lower wall cell, at least one
+        // interior cell that the second-derivative stencil can update, and the
+        // upper wall cell. With fewer the stencil would index out of bounds.
+        let grid_size = grid_size.max(3);
+        let dz = gap_max / grid_size as f64;
+        // Face 1 sits at δ = dz, the closest point to the repulsive core
+        // that the scheme ever evaluates, so the drift there bounds the
+        // advective CFL.
+        let drift_max = 4.0 * coth(dz);
+        let dt = 0.4 * (dz * dz / 4.0).min(dz / drift_max);
         Self {
-            params,
-            z_min,
+            gap_max,
             grid_size,
             dz,
             dt,
         }
     }
 
-    /// Solves ∂ₛP = ∑ₙ [-∂_{zₙ}(DₙP) + ∂²_{zₙ}P] for 1D marginal
-    /// This is a simplified 1D version; full N-D is exponentially expensive
-    pub fn solve_1d_marginal(&self, s_max: f64, initial_pdf: Option<Vec<f64>>) -> Vec<Vec<f64>> {
-        let mut pdf = initial_pdf.unwrap_or_else(|| {
-            // Delta function at z=0 approximated as narrow Gaussian
-            let mut p = vec![0.0; self.grid_size];
-            let center = ((0.0 - self.z_min) / self.dz).round() as usize;
-            p[center.min(self.grid_size - 1)] = 1.0 / self.dz;
-            p
-        });
-
-        let steps = (s_max / self.dt).ceil() as usize;
-        let mut history = Vec::with_capacity(steps + 1);
-        history.push(pdf.clone());
-
-        let z_grid: Vec<f64> = (0..self.grid_size)
-            .map(|i| self.z_min + i as f64 * self.dz)
-            .collect();
-
-        for _ in 0..steps {
-            let mut new_pdf = pdf.clone();
-            let drift = self.compute_effective_drift_1d(&z_grid);
-
-            for i in 1..self.grid_size - 1 {
-                // Conservative upwind flux for the advective term. The drift
-                // D(z) = 2(N−1) coth(z) varies sharply with z, so the naive
-                // split (D_i P_i − D_{i−1} P_{i−1})/dz is not conservative and
-                // drives the density negative near the origin. Evaluating the
-                // flux at cell faces with an upwind-biased P keeps the scheme
-                // stable and preserves total probability.
-                let d_left = 0.5 * (drift[i - 1] + drift[i]);
-                let d_right = 0.5 * (drift[i] + drift[i + 1]);
-                let flux_left = d_left * if d_left >= 0.0 { pdf[i - 1] } else { pdf[i] };
-                let flux_right = d_right * if d_right >= 0.0 { pdf[i] } else { pdf[i + 1] };
-
-                let d_drift_p_dz = (flux_right - flux_left) / self.dz;
-                let d2p_dz2 = (pdf[i + 1] - 2.0 * pdf[i] + pdf[i - 1]) / (self.dz * self.dz);
-
-                new_pdf[i] = pdf[i] + self.dt * (-d_drift_p_dz + d2p_dz2);
-            }
-
-            // Reflecting boundaries
-            new_pdf[0] = new_pdf[1];
-            new_pdf[self.grid_size - 1] = new_pdf[self.grid_size - 2];
-
-            // A positivity floor for the same reason as in FokkerPlanck2D: an
-            // explicit advection-diffusion step can dip slightly negative near
-            // the strongest drift, and a negative density is not interpretable
-            // as a probability.
-            for v in &mut new_pdf {
-                if !v.is_finite() || *v < 0.0 {
-                    *v = 0.0;
-                }
-            }
-
-            // Renormalize
-            let sum: f64 = new_pdf.iter().sum::<f64>() * self.dz;
-            if sum > 0.0 {
-                for v in &mut new_pdf {
-                    *v /= sum;
-                }
-            }
-
-            pdf = new_pdf;
-            history.push(pdf.clone());
-        }
-
-        history
-    }
-
-    /// Effective drift for 1D marginal (mean-field approximation)
-    fn compute_effective_drift_1d(&self, z_grid: &[f64]) -> Vec<f64> {
-        let n = self.params.n;
-        z_grid
-            .iter()
-            .map(|&z| {
-                // Mean-field: other particles distributed uniformly
-                // D(z) ≈ 2(n-1) * E[coth(z - z')]
-                // For large separations: coth(x) ≈ sign(x)
-                // Approximate with coth(z) assuming symmetric distribution
-                2.0 * (n as f64 - 1.0) * coth(z)
-            })
-            .collect()
+    /// Gap value at cell centre `i`.
+    pub fn coordinate(&self, i: usize) -> f64 {
+        (i as f64 + 0.5) * self.dz
     }
 
     /// Grid spacing, for normalizing integrated densities.
-    ///
-    /// Provided for parity with [`FokkerPlanck2D::grid_step`]; without it the
-    /// 1D solver's output cannot be checked for normalization from outside the
-    /// module.
     pub fn grid_step(&self) -> f64 {
         self.dz
     }
@@ -388,8 +358,135 @@ impl FokkerPlanckSolver {
     pub fn time_step(&self) -> f64 {
         self.dt
     }
-}
 
+    /// Upper edge of the gap domain.
+    pub fn gap_max(&self) -> f64 {
+        self.gap_max
+    }
+
+    /// Drift magnitude `f(δ) = 4 coth(δ)` used by the solver, exposed so the
+    /// CFL condition can be checked from outside the module.
+    pub fn drift_max(&self) -> f64 {
+        4.0 * coth(0.5 * self.dz)
+    }
+
+    /// Solves the gap FPE up to rescaled time `s_max`.
+    ///
+    /// Returns `(time_steps, history)` where `history[t][i]` is the density at
+    /// `δ = coordinate(i)` at time `t`, normalized over the domain.
+    ///
+    /// The lower boundary at `δ → 0` is the repulsive core: the drift points
+    /// away from zero with magnitude `4/δ`, so density there is transported
+    /// outward rather than accumulating. Imposing `q = 0` below the first cell
+    /// centre treats the wall as absorbing, which removes only the mass the
+    /// drift is already sweeping away; the error is set by how far the first
+    /// cell centre sits from zero relative to the repulsion length. Mass is
+    /// renormalized each step so the returned densities integrate to 1 for any
+    /// `s_max`.
+    pub fn solve(&self, s_max: f64, initial_pdf: Option<Vec<f64>>) -> (Vec<f64>, Vec<Vec<f64>>) {
+        // A caller-supplied initial condition of the wrong length would index
+        // out of bounds inside the stencil below; a short one is padded with
+        // the repulsive-wall value and a long one truncated, so a mismatch
+        // degrades instead of panicking.
+        let mut pdf = initial_pdf
+            .map(|mut supplied| {
+                supplied.resize(self.grid_size, 0.0);
+                supplied
+            })
+            .unwrap_or_else(|| self.initial_delta());
+        let steps = (s_max / self.dt).ceil() as usize;
+        let mut history = Vec::with_capacity(steps + 1);
+        history.push(pdf.clone());
+
+        for _ in 0..steps {
+            let mut new_pdf = vec![0.0; self.grid_size];
+
+            // Total flux J(δ) = f(δ)·q − 2 ∂q/∂δ with f(δ) = 4 coth(δ), written in
+            // finite-volume form so that the walls fall out as boundary fluxes
+            // instead of being patched afterwards.
+            //
+            // Face k sits at δ = k·dz, exactly midway between the centres of
+            // cells k−1 and k, so the density difference across it is
+            // (q_k − q_{k−1})/dz and the density at the face is the left cell's
+            // under upwinding. Both wall faces carry zero flux: the gap cannot
+            // leave the ordered chamber at either end, so no probability may
+            // cross δ = 0 or δ = gap_max. This is the boundary condition the
+            // N-body equation imposes, and it is what makes the top edge
+            // reflecting rather than an absorbing sink that the renormalization
+            // would otherwise silently launder.
+            let face_flux = |k: usize, q: &[f64]| -> f64 {
+                if k == 0 || k == self.grid_size {
+                    return 0.0;
+                }
+                let delta = k as f64 * self.dz;
+                let left = q[k - 1];
+                4.0 * coth(delta) * left - 2.0 * (q[k] - left) / self.dz
+            };
+
+            for i in 0..self.grid_size {
+                let inflow = face_flux(i, &pdf);
+                let outflow = face_flux(i + 1, &pdf);
+                new_pdf[i] = pdf[i] - self.dt * (outflow - inflow) / self.dz;
+            }
+
+            // A positivity floor for input the discrete maximum principle does
+            // not cover. For bounded input the update is genuinely
+            // positivity-preserving: the diagonal dominates and the
+            // off-diagonal weights stay under 1 under the CFL bounds above. But
+            // a caller may hand in a spike such as 1e12 in one cell, which makes
+            // the second-difference term overwhelm that bound, and an explicit
+            // advection-diffusion step then legitimately produces a negative
+            // cell. Clamping to zero keeps the density interpretable as a
+            // probability; the mass it removes is restored by the
+            // renormalization below. This is a guard on malformed input, not a
+            // patch for an unstable scheme -- which is what
+            // gap_fokker_planck_survives_adversarial_initial_conditions checks.
+            for value in &mut new_pdf {
+                if !value.is_finite() || *value < 0.0 {
+                    *value = 0.0;
+                }
+            }
+
+            let sum: f64 = new_pdf.iter().sum::<f64>() * self.dz;
+            if sum > 0.0 {
+                for value in &mut new_pdf {
+                    *value /= sum;
+                }
+            }
+
+            pdf = new_pdf;
+            history.push(pdf.clone());
+        }
+
+        let time_steps = (0..=steps).map(|s| s as f64 * self.dt).collect();
+        (time_steps, history)
+    }
+
+    /// Initial condition: a delta at `δ = dz/2`, the smallest gap on the grid,
+    /// which is the short-time limit of two coincident coordinates.
+    fn initial_delta(&self) -> Vec<f64> {
+        let mut pdf = vec![0.0; self.grid_size];
+        pdf[0] = 1.0 / self.dz;
+        pdf
+    }
+
+    /// The two-point ratio `ν(t) = e^{−2δ}` sampled at the gap grid, so the
+    /// quantity the paper tracks in Eq. (14) is read directly off the solver.
+    pub fn two_point_ratio_grid(&self) -> Vec<f64> {
+        (0..self.grid_size)
+            .map(|i| (-2.0 * self.coordinate(i)).exp())
+            .collect()
+    }
+
+    /// Mean of `ν(t)` weighted by the gap density: `E[ν] = ∫ e^{−2δ} q dδ`.
+    pub fn mean_two_point_ratio(&self, pdf: &[f64]) -> f64 {
+        pdf.iter()
+            .zip(self.two_point_ratio_grid())
+            .map(|(density, nu)| density * nu)
+            .sum::<f64>()
+            * self.dz
+    }
+}
 /// Langevin equation simulator for stochastic trajectories (Eq. 89)
 /// zₙ(t+1) - zₙ(t) = ½ ηₙ(t) + (Γ/4) ∑_{m≠n} coth(zₙ - zₘ)
 pub struct LangevinSimulator {

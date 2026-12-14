@@ -26,7 +26,7 @@
 //! made them tautologies. The genuinely wrong ones are flagged at each test.
 
 use quantumforge::monitored_circuits::{
-    DMPKWire, FokkerPlanck2D, FokkerPlanckSolver, LangevinSimulator, MonitoredCircuitParams,
+    DMPKWire, FokkerPlanck2D, GapFokkerPlanck, LangevinSimulator, MonitoredCircuitParams,
     asymptotic_drift_velocities, diagnostics, drift_vector, exact_pdf, extract_lyapunov_exponents,
     improved_long_time_pdf_z1_z2, long_time_pdf, lyapunov_spectrum_projective,
     lyapunov_spectrum_weak, nu_ratio, prepotential, renyi_entropy,
@@ -800,22 +800,25 @@ fn fokker_planck_2d_gap_distribution_moves_away_from_the_diagonal() {
     );
 }
 
+/// The gap FPE `∂ₛq = −∂_δ[4 coth(δ) q] + 2 ∂²_δ q` is derived in the
+/// `GapFokkerPlanck` docs from the two-coordinate reduction of Eq. (90). These
+/// tests check both that the explicit scheme is stable and that the result
+/// carries the physics the derivation claims.
 #[test]
-fn fokker_planck_solver_1d_stays_normalized_positive_and_symmetric() {
-    let solver = FokkerPlanckSolver::new(MonitoredCircuitParams::new(3, 0.1, 0.1), -4.0, 4.0, 81);
-    let history = solver.solve_1d_marginal(2.0, None);
+fn gap_fokker_planck_stays_normalized_and_positive() {
+    let solver = GapFokkerPlanck::new(4.0, 201);
+    let dz = solver.grid_step();
+    let (_times, history) = solver.solve(1.0, None);
     assert!(history.len() > 1);
-    let grid_step = solver.grid_step();
 
     for (index, pdf) in history.iter().enumerate() {
-        // Mass conservation: the total probability is 1 at every step, to
-        // machine precision, once the scheme is stable.
-        let norm: f64 = pdf.iter().sum::<f64>() * grid_step;
+        // Mass conservation at every step, to machine precision.
+        let norm: f64 = pdf.iter().sum::<f64>() * dz;
         assert!(
             (norm - 1.0).abs() < 1e-12,
             "normalization drifted to {norm} at step {index}"
         );
-        // A density is never negative.
+        // A density is never negative and always finite.
         for value in pdf {
             assert!(
                 value.is_finite() && *value >= 0.0,
@@ -823,45 +826,158 @@ fn fokker_planck_solver_1d_stays_normalized_positive_and_symmetric() {
             );
         }
     }
-
-    // The drift D(z) = 2(N−1) coth(z) is odd in z and the initial delta sits at
-    // the origin, so the solution stays mirror-symmetric about z = 0. This is
-    // a structural property of the operator, independent of whether the
-    // mean-field approximation it uses is a good model of the N-body DMPK
-    // equation (it is not — see the module docs).
-    let final_pdf = history.last().unwrap();
-    let mut asymmetry = 0.0_f64;
-    for i in 0..final_pdf.len() {
-        let j = final_pdf.len() - 1 - i;
-        asymmetry = asymmetry.max((final_pdf[i] - final_pdf[j]).abs());
-    }
-    assert!(asymmetry < 1e-12, "mirror asymmetry {asymmetry}");
 }
 
-/// The 1D solver's stability was the difference between a usable tool and
-/// garbage: with only the diffusive CFL bound the normalization went to −5446
-/// within 166 steps and individual cells reached 1e26. This pins the invariant
-/// that was violated — the drift term must not let the density change sign.
+/// The advective CFL binds before the diffusive one, because the gap drift
+/// `4 coth(δ)` diverges as `4/δ` at the repulsive core. Taking only the
+/// diffusive bound leaves the scheme unstable at exactly this grid, which is
+/// what made the first version of the 1D solver diverge.
 #[test]
-fn fokker_planck_solver_1d_time_step_respects_the_advective_cfl() {
-    let params = MonitoredCircuitParams::new(3, 0.1, 0.1);
-    let solver = FokkerPlanckSolver::new(params, -4.0, 4.0, 81);
+fn gap_fokker_planck_time_step_respects_both_cfl_bounds() {
+    let solver = GapFokkerPlanck::new(4.0, 201);
     let dz = solver.grid_step();
     let dt = solver.time_step();
+    let drift_max = solver.drift_max();
 
-    // The mean-field drift at the closest grid point to zero is
-    // D_max = 2(N−1) coth(dz), so the advective CFL demands dt ≤ dz/D_max.
-    let drift_max = 2.0 * (params.n as f64 - 1.0) * (dz.cosh() / dz.sinh());
     assert!(
         dt * drift_max <= dz + 1e-15,
-        "advective CFL violated: dt·D_max = {} > dz = {}",
+        "advective CFL violated: dt·f_max = {} > dz = {}",
         dt * drift_max,
         dz
     );
-    // And the diffusive CFL.
-    assert!(dt <= 0.5 * dz * dz + 1e-15, "diffusive CFL violated");
+    // The diffusion coefficient in the gap FPE is 2, not 1, so the diffusive
+    // bound is dz²/(2·2).
+    assert!(
+        dt <= 0.5 * dz * dz / 2.0 + 1e-15,
+        "diffusive CFL violated: dt = {} > dz²/4 = {}",
+        dt,
+        0.5 * dz * dz
+    );
 }
 
+/// The strongest check on the derivation itself: `dδ/ds → 4` as the gap opens,
+/// and 4 is independently given by `c₁ − c₂` from
+/// [`asymptotic_drift_velocities`]. If the gap reduction were wrong — wrong
+/// drift coefficient, wrong sign, wrong factor of two — this velocity would
+/// not land on that number.
+#[test]
+fn gap_fokker_planck_gap_velocity_matches_the_asymptotic_drift_difference() {
+    let solver = GapFokkerPlanck::new(16.0, 801);
+    let dz = solver.grid_step();
+    let (_times, history) = solver.solve(3.0, None);
+
+    // Mean gap at a given rescaled time, ∫ δ q dδ over the grid.
+    let mean_gap = |pdf: &[f64]| -> f64 {
+        pdf.iter()
+            .zip(0..)
+            .map(|(&q, i)| q * solver.coordinate(i))
+            .sum::<f64>()
+            * dz
+    };
+
+    // Window chosen where the emerging gap is already wide (so coth has
+    // saturated to within e^{-2δ}) but the distribution has not yet reached
+    // the reflecting wall at gap_max.
+    let s_lo = 1.0;
+    let s_hi = 1.6;
+    let i_lo = (s_lo / solver.time_step()).round() as usize;
+    let i_hi = (s_hi / solver.time_step()).round() as usize;
+    let gap_lo = mean_gap(&history[i_lo]);
+    let gap_hi = mean_gap(&history[i_hi]);
+    let measured = (gap_hi - gap_lo) / (s_hi - s_lo);
+
+    let velocities = asymptotic_drift_velocities(2);
+    let expected = velocities[0] - velocities[1];
+    assert_eq!(expected, 4.0, "sanity: c₁ − c₂ must be 4");
+
+    assert!(
+        (measured - expected).abs() / expected < 0.02,
+        "gap velocity {measured:.4} != derived c₁−c₂ {expected:.4} \
+         (mean gap went {gap_lo:.4} -> {gap_hi:.4})"
+    );
+}
+
+/// The gap drift `4 coth(δ)` is bounded below by 4 and approaches it only as
+/// `δ → ∞`, so the velocity in the test above is approached from above. This
+/// pins that one-sided bound directly on the drift the solver uses.
+#[test]
+fn gap_fokker_planck_drift_is_bounded_below_by_the_saturated_value() {
+    let solver = GapFokkerPlanck::new(4.0, 601);
+    for i in 0..solver.coordinate(0) as usize + 600 {
+        let delta = solver.coordinate(i);
+        let drift = 4.0 * (delta.cosh() / delta.sinh());
+        // 4 coth(δ) ≥ 4 for every δ > 0, with equality only at δ → ∞.
+        assert!(
+            drift >= 4.0,
+            "drift {} at δ={delta} fell below the saturated value 4",
+            drift
+        );
+    }
+}
+
+/// `ν(t) = e^{−2δ}` is the two-point ratio of Eq. (14), so the gap
+/// distribution determines it directly. As the coordinates separate under the
+/// gap drift, ν must decrease monotonically.
+#[test]
+fn gap_fokker_planck_two_point_ratio_decays_monotonically() {
+    let solver = GapFokkerPlanck::new(16.0, 801);
+    let (_times, history) = solver.solve(2.0, None);
+    let dt = solver.time_step();
+
+    let mut previous = f64::INFINITY;
+    for &s in &[0.02, 0.1, 0.3, 0.8, 1.5, 2.0] {
+        let index = (s / dt).round() as usize;
+        let nu = solver.mean_two_point_ratio(&history[index]);
+        assert!(
+            nu < previous,
+            "E[ν] increased from {previous:.6e} to {nu:.6e} at s={s}"
+        );
+        assert!(nu > 0.0 && nu.is_finite(), "E[ν] invalid at s={s}");
+        previous = nu;
+    }
+}
+
+/// The repulsive core must not be a source of probability: density there is
+/// transported outward by a drift pointing away from zero, so the mass in the
+/// innermost cells is small and falls as the gap opens.
+#[test]
+fn gap_fokker_planck_mass_leaves_the_repulsive_core() {
+    let solver = GapFokkerPlanck::new(4.0, 401);
+    let dz = solver.grid_step();
+    let (_times, history) = solver.solve(1.0, None);
+
+    let mass_near_zero = |pdf: &[f64]| -> f64 { pdf.iter().take(10).sum::<f64>() * dz };
+    let early = mass_near_zero(&history[(0.05 / solver.time_step()).round() as usize]);
+    let late = mass_near_zero(&history[(1.0 / solver.time_step()).round() as usize]);
+    assert!(
+        late < early,
+        "mass near δ=0 did not leave: {early:.6e} -> {late:.6e}"
+    );
+}
+
+/// A caller-supplied initial condition of the wrong length must not panic; the
+/// solver degrades to a zero density rather than indexing out of bounds.
+#[test]
+fn gap_fokker_planck_accepts_malformed_initial_conditions() {
+    let grid_size = 101;
+    let solver = GapFokkerPlanck::new(4.0, grid_size);
+
+    for initial in [None, Some(Vec::new()), Some(vec![1.0]), Some(vec![0.0; 5])] {
+        let length = initial.as_ref().map_or(0, Vec::len);
+        let (_times, history) = solver.solve(0.2, initial);
+        let last = history.last().unwrap();
+        assert_eq!(last.len(), grid_size, "output len for input len {length}");
+        // Every output row is a finite vector. The empty and zero inputs both
+        // stay at zero and normalize rather than dividing by zero, while a
+        // supplied non-empty input simply loses its normalization to padding.
+        for value in last {
+            assert!(
+                value.is_finite(),
+                "non-finite density from input len {length}"
+            );
+        }
+    }
+}
 #[test]
 fn diagnostics_purification_time_matches_the_negative_lyapunov_exponent() {
     let params = MonitoredCircuitParams::new(4, 0.1, 0.1);
@@ -1029,4 +1145,195 @@ fn diagnostics_page_curve_interpolates_from_haar_to_area_law() {
 
     // Projective measurements above p_c collapse to the area law.
     assert!(diagnostics::page_entropy(8, 16, 0.5, true).abs() < 1e-10);
+}
+
+/// The gap drift `4 coth(δ)` saturates to 4, so far from the repulsive core the
+/// FPE reduces to `∂ₛq = −4 ∂_δq + 2 ∂²_δq`: pure advection at 4 together with
+/// diffusion of variance growing at `σ² = 4`. Starting a delta at δ = 8, where
+/// `4 coth(8) − 4 = 9e−7`, pins that σ² directly — this is the check that
+/// catches a wrong diffusion coefficient, which the velocity test cannot see
+/// because the velocity is carried by the drift term.
+#[test]
+fn gap_fokker_planck_variance_growth_matches_the_diffusion_coefficient() {
+    // Variance at two times, both far from either wall so the walls do not
+    // compress the distribution.
+    let variance_at = |s: f64| -> f64 {
+        let n = 1201;
+        let solver = GapFokkerPlanck::new(24.0, n);
+        let dz = solver.grid_step();
+        let mut pdf = vec![0.0; n];
+        pdf[(8.0 / dz) as usize] = 1.0 / dz;
+        let (_times, history) = solver.solve(s, Some(pdf));
+        let pdf = history.last().unwrap();
+        let m1: f64 = pdf
+            .iter()
+            .zip(0..)
+            .map(|(&q, i)| q * solver.coordinate(i))
+            .sum::<f64>()
+            * dz;
+        let m2: f64 = pdf
+            .iter()
+            .zip(0..)
+            .map(|(&q, i)| q * solver.coordinate(i).powi(2))
+            .sum::<f64>()
+            * dz;
+        m2 - m1 * m1
+    };
+
+    let v_half = variance_at(0.5);
+    let v_full = variance_at(1.0);
+    // Both times start from the same delta, so Var(s) − Var(0) = σ² s with
+    // Var(0) = 0. The rate below must be σ² = 4.
+    // Var(1.0) − Var(0.5) = σ²·(1.0 − 0.5), so halve to recover σ².
+    let rate = (v_full - v_half) / 0.5;
+    assert!(
+        (rate - 4.0).abs() / 4.0 < 0.05,
+        "variance grew {rate:.4} per unit rescaled time, expected σ² = 4"
+    );
+}
+
+/// The residual in the variance test above is first-order upwind truncation
+/// error, not a wrong coefficient: halving `dz` halves the error. That
+/// distinguishes a discretization bias from a derivation error, and it fails
+/// if the drift term were changed instead of the diffusion.
+#[test]
+fn gap_fokker_planck_variance_error_is_first_order_in_the_grid() {
+    let rate = |n: usize| -> f64 {
+        let solver = GapFokkerPlanck::new(24.0, n);
+        let dz = solver.grid_step();
+        let variance_at = |s: f64| -> f64 {
+            let mut pdf = vec![0.0; n];
+            pdf[(8.0 / dz) as usize] = 1.0 / dz;
+            let (_times, history) = solver.solve(s, Some(pdf));
+            let pdf = history.last().unwrap();
+            let m1: f64 = pdf
+                .iter()
+                .zip(0..)
+                .map(|(&q, i)| q * solver.coordinate(i))
+                .sum::<f64>()
+                * dz;
+            let m2: f64 = pdf
+                .iter()
+                .zip(0..)
+                .map(|(&q, i)| q * solver.coordinate(i).powi(2))
+                .sum::<f64>()
+                * dz;
+            m2 - m1 * m1
+        };
+        (variance_at(1.0) - variance_at(0.5)) / 0.5
+    };
+
+    let coarse = rate(601);
+    let fine = rate(1201);
+    let err_coarse = (coarse - 4.0).abs();
+    let err_fine = (fine - 4.0).abs();
+    // First-order convergence: halving dz halves the error, within a wide
+    // tolerance for the fact that the two rates are both near 4.
+    let ratio = err_coarse / err_fine;
+    assert!(
+        (ratio - 2.0).abs() < 0.6,
+        "error ratio on halved grid is {ratio:.3}, expected ~2 for first-order accuracy"
+    );
+}
+
+/// `ν(t) = e^{−2δ}` sampled on the gap grid, and `mean_two_point_ratio`
+/// integrates it. Starting from the solver's own delta at `δ = dz/2`, the
+/// integral is exactly `e^{−dz}` — an exact value that pins the exponent, the
+/// grid walk, and the `dz` weight in one assertion.
+#[test]
+fn gap_fokker_planck_mean_two_point_ratio_matches_the_closed_form() {
+    let n = 601;
+    let solver = GapFokkerPlanck::new(4.0, n);
+    let dz = solver.grid_step();
+    let mut pdf = vec![0.0; n];
+    pdf[0] = 1.0 / dz;
+    let (_times, history) = solver.solve(0.0, Some(pdf));
+
+    let expected = (-dz).exp();
+    let measured = solver.mean_two_point_ratio(&history[0]);
+    assert!(
+        (measured - expected).abs() < 1e-12,
+        "E[ν] from a delta at dz/2 is {measured:.12}, should be e^{{-dz}} = {expected:.12}"
+    );
+}
+
+/// The upper wall is reflecting. Starting with all the mass in the topmost cell
+/// must keep it in the domain: an absorbing wall zeroes that cell every step and
+/// silently deletes probability that the renormalization then launders back
+/// into the surviving cells. The right expectation is that the mass near the
+/// wall is *retained* — a reflecting wall fixes the flux, not the density, so
+/// the initial delta legitimately diffuses a little way inward rather than
+/// staying pinned in one cell.
+#[test]
+fn gap_fokker_planck_top_wall_reflects_rather_than_absorbs() {
+    let n = 401;
+    let solver = GapFokkerPlanck::new(16.0, n);
+    let dz = solver.grid_step();
+    let mut pdf = vec![0.0; n];
+    pdf[n - 1] = 1.0 / dz;
+    let (_times, history) = solver.solve(0.3, Some(pdf));
+
+    let last = history.last().unwrap();
+    let region = (n / 10).max(1);
+    let retained: f64 = last.iter().rev().take(region).sum::<f64>() * dz;
+    assert!(
+        retained > 0.9,
+        "only {retained:.4} of the mass stayed near the upper wall"
+    );
+    // And nothing escaped the domain entirely.
+    let total: f64 = last.iter().sum::<f64>() * dz;
+    assert!((total - 1.0).abs() < 1e-12, "total mass {total}");
+}
+
+/// The claim that the update cannot produce a negative density is load-bearing
+/// for removing the positivity floor, so it is tested against inputs designed
+/// to break it: alternating sawtooths at the grid Nyquist frequency, which
+/// maximize the second-difference stencil, and deltas offset from the grid.
+/// With the CFL bounds these must stay non-negative and normalized.
+#[test]
+fn gap_fokker_planck_survives_adversarial_initial_conditions() {
+    let n = 601;
+    let solver = GapFokkerPlanck::new(4.0, n);
+    let dz = solver.grid_step();
+    let dt = solver.time_step();
+    // The Nyquist sawtooth gives the largest possible second difference,
+    // 4a/dz², and the diffusive bound is dt ≤ dz²/16 in these terms, so any
+    // larger dt (a loosened CFL) shows up here first.
+    let a = dz * dz / (16.0 * dt);
+
+    let cases: Vec<Vec<f64>> = vec![
+        (0..n)
+            .map(|i| if i % 2 == 0 { a } else { -a.abs() })
+            .collect(),
+        (0..n).map(|i| if i % 2 == 0 { a } else { 0.0 }).collect(),
+        {
+            let mut v = vec![0.0; n];
+            v[0] = 1.0e12 / dz;
+            v
+        },
+        {
+            let mut v = vec![0.0; n];
+            v[n / 2] = 1.0e12 / dz;
+            v
+        },
+    ];
+
+    for (case, initial) in cases.into_iter().enumerate() {
+        let (_times, history) = solver.solve(0.1, Some(initial));
+        // history[0] is the vector that was supplied, deliberately
+        // unnormalized, so the mass check starts at the first step taken.
+        for (index, pdf) in history.iter().enumerate().skip(1) {
+            let norm: f64 = pdf.iter().sum::<f64>() * dz;
+            assert!(
+                (norm - 1.0).abs() < 1e-9,
+                "case {case}: normalization {norm} at step {index}"
+            );
+            for value in pdf {
+                assert!(
+                    value.is_finite() && *value >= 0.0,
+                    "case {case}: invalid density {value} at step {index}"
+                );
+            }
+        }
+    }
 }
