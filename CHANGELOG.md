@@ -3,6 +3,28 @@
 ## [Unreleased]
 
 ### Fixed
+- **Rustdoc intra-doc link warnings.** `cargo doc` emitted six warnings. Four
+  were in `src/monitored_circuits.rs`: [`Self::renyi_entropy_weak_measurements`]
+  was used from a free function where `Self` does not resolve; the index
+  brackets in `z_trajectories\[t\]\[n\]` and `PDF_history\[t\]\[i\]\[j\]` were
+  parsed as link attempts and reported "no item named `n`/`i`/`j`"; both are now
+  escaped. Two were in `src/compiler.rs` and `src/quantum_ir.rs`, where
+  [`QuantumIr`] did not resolve to the crate item and is now an explicit path.
+- **1D marginal Fokker-Planck solver was the wrong object and has been removed.**
+  Projecting Eq. (90) of arXiv:2312.09216 onto the 1D marginal shows the drift
+  is a conditional expectation over the other N−1 coordinates given z₁, so the
+  marginal is not closed. The removed solver substituted a mean field
+  `2(N−1)·coth(z₁)` for it, assuming a symmetric distribution of the other
+  coordinates — an assumption absent from the derivation — and then asserted only
+  structural properties, which is how a stable-but-wrong solver passed CI. Its
+  replacement is `GapFokkerPlanck` (see below). Two real defects were found along the
+  way. The original solver took only the diffusive CFL bound, so normalization
+  diverged to −5446 within 166 steps and individual cells reached 1e26; it gained
+  the advective bound and a conservative upwind flux before being removed outright.
+  The replacement's own first boundary condition — `new_pdf[n−1] = new_pdf[n−2]`, a
+  copy rather than a reflecting wall — destroyed density piled at the upper edge
+  while the renormalization silently laundered the loss; it is now a proper zero-flux
+  condition at both walls.
 - **OpenQASM version headers are validated explicitly.** The QASM 2 parser previously
   accepted any line beginning with `OPENQASM` as a supported header, so
   unsupported or malformed versions could reach QASM 2 parsing. The parser now
@@ -18,6 +40,22 @@
   and leaves the input unchanged. The tutorial and docs now match the code.
 
 ### Added
+- **`GapFokkerPlanck`: a derived solver for the leading-gap Fokker-Planck
+  equation.** The gap δ = z₁ − z₂ obeys `dδ = 4 coth(δ) ds + 2 dB`, derived from
+  Eq. (90) by taking the drift difference D₁ − D₂, whose n ≥ 3 terms vanish
+  exponentially in the localized regime, and by the operator identity
+  `Σₙ∂²_{zₙ} → 2∂²_δ`. It is exact for N = 2 and asymptotically exact for
+  general N. This is the quantity the entropy is dominated by, since
+  ν(t) = e^{−2δ} (Eqs. 14 and 63 of the reference). The grid is cell-centred so
+  nothing sits on the δ = 0 singularity, and the advective CFL `dt ≤ dz/f_max`
+  with `f_max = 4 coth(dz)` binds before the diffusive one.
+  `drift_max`, `two_point_ratio_grid` and `mean_two_point_ratio` expose the drift
+  bound and `E[e^{−2δ}]`; `coordinate`, `grid_step` and `time_step` let callers
+  normalize output the way `FokkerPlanck2D` already allowed.
+- **`docs/wiki/DMPK-and-Monitored-Circuits.md`.** Documents the module, the
+  DMPK/Fokker-Planck model, the gap derivation, and what is claimed versus not.
+  The gap equation is labelled as derived here, since the reference treats the
+  separation only through its improved two-point distribution (Eq. 157).
 - **Typed OpenQASM compiler entry point.** `compiler::compile_qasm2` parses
   OpenQASM 2.0 into validated `QuantumIr` and runs the typed local optimizer;
   callers can disable optimization with `CompileOptions::unoptimized`.
