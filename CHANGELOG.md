@@ -11,11 +11,13 @@
   therefore read 0.80 on a scheme whose real margin was 0.40. It now returns
   the number the CFL actually uses, and a test pins the reported Courant under
   0.5 so the two cannot drift apart again.
-- **The crate shipped a 7 MB coverage file.** `default_*.profraw`, llvm-cov
-  instrumentation output, was committed at the repository root and accounted for
-  63% of the repository's tracked bytes. It is untracked, deleted, and ignored,
-  so a `cargo package` no longer carries it. Anyone who installed from source
-  over git will see the directory shrink accordingly.
+- **A 7 MB coverage file was tracked at the repository root.**
+  `default_*.profraw`, llvm-cov instrumentation output, accounted for 63% of the
+  repository's tracked bytes and so made every clone and every `cargo package`
+  carry it. It is untracked, deleted, and ignored. It never reached a published
+  crate: 0.3.0 on crates.io is 766390 bytes, so the file was committed after
+  that release rather than shipped in it — the problem was repository bloat, not
+  a published package.
 - **Rustdoc intra-doc link warnings.** `cargo doc` emitted six warnings. Four
   were in `src/monitored_circuits.rs`: [`Self::renyi_entropy_weak_measurements`]
   was used from a free function where `Self` does not resolve; the index
