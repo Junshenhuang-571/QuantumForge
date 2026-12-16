@@ -1337,3 +1337,78 @@ fn gap_fokker_planck_survives_adversarial_initial_conditions() {
         }
     }
 }
+
+/// `drift_max()` is the number the advective CFL in `new` is built from, so
+/// `time_step() * drift_max() / grid_step()` must be the Courant number actually
+/// used. An earlier version reported the drift at the cell centres rather than
+/// at face 1, which is half a cell closer to the singularity, and so overstated
+/// the bound by nearly 2x — a caller reading the reported Courant number would
+/// have seen 0.80 on a scheme whose real margin was 0.40.
+#[test]
+fn gap_fokker_planck_reported_courant_matches_the_bound_used() {
+    for n in [101usize, 401, 801] {
+        let solver = GapFokkerPlanck::new(4.0, n);
+        let courant = solver.time_step() * solver.drift_max() / solver.grid_step();
+        assert!(
+            courant <= 0.5,
+            "n={n}: reported Courant {courant:.4} exceeds the 0.4 the CFL targets"
+        );
+    }
+    // And the accessor really is the drift at the closest face, δ = dz.
+    let solver = GapFokkerPlanck::new(4.0, 201);
+    let dz = solver.grid_step();
+    let expected = 4.0 * (dz.cosh() / dz.sinh());
+    assert!(
+        (solver.drift_max() - expected).abs() < 1e-12,
+        "drift_max {} is not 4 coth(dz) = {expected}",
+        solver.drift_max()
+    );
+}
+
+/// The projective Lyapunov spectrum (Eq. 25) exists only for n ≤ M, where
+/// M = 2^{(1−p)L} is the rank of a Model-II Kraus operator. Past that rank the
+/// nth singular value is identically zero on every trajectory, so there is no
+/// exponent: the digamma difference reaches a non-positive argument and yields
+/// NaN, which is the correct signal for "undefined" rather than a real rate.
+///
+/// This is a specification of the call-site contract, not a guard test. The
+/// function relies on `digamma` returning NaN at non-positive arguments rather
+/// than guarding explicitly, so mutating an explicit guard would not fail this
+/// test — that was checked, and it is the reason the code carries no guard.
+#[test]
+fn projective_lyapunov_spectrum_is_undefined_past_the_rank() {
+    // p = 0.1, L = 3 gives M = 2^{0.9*3} = 6, so entries 7 and 8 are undefined
+    // while 1..6 are real.
+    let params = MonitoredCircuitParams::new(3, 0.1, 0.1);
+    let spectrum = lyapunov_spectrum_projective(&params);
+    assert_eq!(spectrum.len(), params.n, "length must stay indexable by n");
+
+    let m = (2.0f64.powf((1.0 - 0.1) * 3.0)) as usize;
+    for (index, &value) in spectrum.iter().enumerate() {
+        // index is zero-based, so the entry's n is index + 1; the entries with
+        // n <= m are the ones the equation defines.
+        if index < m {
+            assert!(
+                value.is_finite(),
+                "n = {} is inside the rank M = {m} but gives {}",
+                index + 1,
+                value
+            );
+        } else {
+            assert!(
+                value.is_nan(),
+                "n = {} is past the rank M = {m} and must be NaN, not {}",
+                index + 1,
+                value
+            );
+        }
+    }
+
+    // The weak-measurement spectrum is defined for all n, because rank collapse
+    // does not occur under weak measurements.
+    let weak = lyapunov_spectrum_weak(&params);
+    assert!(
+        weak.iter().all(|value| value.is_finite()),
+        "weak spectrum must be defined at every n"
+    );
+}

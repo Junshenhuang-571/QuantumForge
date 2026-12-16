@@ -364,10 +364,17 @@ impl GapFokkerPlanck {
         self.gap_max
     }
 
-    /// Drift magnitude `f(δ) = 4 coth(δ)` used by the solver, exposed so the
-    /// CFL condition can be checked from outside the module.
+    /// Drift magnitude `f(δ) = 4 coth(δ)` at the closest face the solver ever
+    /// evaluates, which is `δ = dz` (face 1), exposed so the CFL condition can
+    /// be checked from outside the module.
+    ///
+    /// This is the value the advective CFL in `new` is built from, so
+    /// `time_step() * drift_max() / grid_step()` is the Courant number actually
+    /// used. It is *not* the drift at the cell centres, which are half a cell
+    /// further out and so see a smaller value; reporting that instead would
+    /// overstate the bound by nearly a factor of two.
     pub fn drift_max(&self) -> f64 {
-        4.0 * coth(0.5 * self.dz)
+        4.0 * coth(self.dz)
     }
 
     /// Solves the gap FPE up to rescaled time `s_max`.

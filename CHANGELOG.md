@@ -1,8 +1,21 @@
 # Changelog
 
-## [Unreleased]
+## [0.3.1] - 2026-12-14
 
 ### Fixed
+
+- **`GapFokkerPlanck::drift_max` reported the wrong bound.** It returned
+  `4 coth(dz/2)` — the drift at the cell centres — while the advective CFL in
+  `new` is built from `4 coth(dz)`, the drift at face 1, half a cell closer to
+  the singularity. Anyone computing the Courant number from the accessor
+  therefore read 0.80 on a scheme whose real margin was 0.40. It now returns
+  the number the CFL actually uses, and a test pins the reported Courant under
+  0.5 so the two cannot drift apart again.
+- **The crate shipped a 7 MB coverage file.** `default_*.profraw`, llvm-cov
+  instrumentation output, was committed at the repository root and accounted for
+  63% of the repository's tracked bytes. It is untracked, deleted, and ignored,
+  so a `cargo package` no longer carries it. Anyone who installed from source
+  over git will see the directory shrink accordingly.
 - **Rustdoc intra-doc link warnings.** `cargo doc` emitted six warnings. Four
   were in `src/monitored_circuits.rs`: [`Self::renyi_entropy_weak_measurements`]
   was used from a free function where `Self` does not resolve; the index
@@ -39,98 +52,6 @@
   function returned an operation count; it returns a new optimized `Circuit`
   and leaves the input unchanged. The tutorial and docs now match the code.
 
-### Added
-- **`GapFokkerPlanck`: a derived solver for the leading-gap Fokker-Planck
-  equation.** The gap δ = z₁ − z₂ obeys `dδ = 4 coth(δ) ds + 2 dB`, derived from
-  Eq. (90) by taking the drift difference D₁ − D₂, whose n ≥ 3 terms vanish
-  exponentially in the localized regime, and by the operator identity
-  `Σₙ∂²_{zₙ} → 2∂²_δ`. It is exact for N = 2 and asymptotically exact for
-  general N. This is the quantity the entropy is dominated by, since
-  ν(t) = e^{−2δ} (Eqs. 14 and 63 of the reference). The grid is cell-centred so
-  nothing sits on the δ = 0 singularity, and the advective CFL `dt ≤ dz/f_max`
-  with `f_max = 4 coth(dz)` binds before the diffusive one.
-  `drift_max`, `two_point_ratio_grid` and `mean_two_point_ratio` expose the drift
-  bound and `E[e^{−2δ}]`; `coordinate`, `grid_step` and `time_step` let callers
-  normalize output the way `FokkerPlanck2D` already allowed.
-- **`docs/wiki/DMPK-and-Monitored-Circuits.md`.** Documents the module, the
-  DMPK/Fokker-Planck model, the gap derivation, and what is claimed versus not.
-  The gap equation is labelled as derived here, since the reference treats the
-  separation only through its improved two-point distribution (Eq. 157).
-- **Typed OpenQASM compiler entry point.** `compiler::compile_qasm2` parses
-  OpenQASM 2.0 into validated `QuantumIr` and runs the typed local optimizer;
-  callers can disable optimization with `CompileOptions::unoptimized`.
-  `quantumforge compile --input FILE|-` emits width-preserving IR JSON. This
-  generic output does not target-lower the circuit or establish hardware
-  execution compatibility.
-- **Constrained target-neutral lowering API.** `TargetProfile` validates an
-  undirected coupling graph and CX-or-CZ native entangler choice.
-  `compile_qasm2_for_target` routes remote interactions with swap-and-restore
-  and decomposes CX/CZ/SWAP to the selected entangler basis. `LoweredProgram`
-  retains logical/physical widths and round-trips a metadata-bearing JSON
-  artifact, validating the embedded topology, layout, and entangler constraints
-  when loading it. Target profiles also declare supported one-qubit gate
-  families, measurement, and classical control; unsupported operations fail
-  with operation-indexed diagnostics rather than being emitted as if supported.
-  Optional `directed_cx_edges` now supports native CNOT direction constraints.
-  Reversal uses the proven H-H-CX-H-H sequence, records
-  `direction_corrections`, and rejects missing reverse edges or native H support
-  with precise diagnostics. Absent direction metadata preserves undirected
-  target-profile and lowered-artifact compatibility.
-  Neutral profiles and lowered artifacts now participate in the `compile`
-  CLI through `--target`; target JSON round-trips through the library and
-  retains all existing generic `compile` behavior when `--target` is omitted.
-  Optional `one_qubit_basis: "rz_h"` performs bounded RZ/H lowering for
-  existing fixed gates and Rx/Ry/Rz parameters. Decompositions preserve unitary
-  equivalence up to circuit-global phase and preserve conditional operations;
-  incomplete RZ/H native-gate lists are rejected. No general arbitrary-basis
-  synthesis is claimed.
-  `QuantumIr::logical_schedule` now reports deterministic ASAP logical layers,
-  operation/frontier indices, per-qubit and classical depths, and maximum
-  parallelism. Conditional operations conservatively create barriers.
-  `compile --schedule` emits this analysis; lowered JSON includes it for
-  round-trip validation. This is logical scheduling only.
-  `InitialPlacement::InteractionDegree` provides a bounded cost-aware layout
-  option: it ranks logical interaction degree against physical coupling degree
-  and reports explicit initial/final logical-to-physical mappings. Identity
-  placement remains the default; final mapping remains the initial permutation
-  because the existing router restores temporary swaps.
-  `InitialPlacement::SwapCount` adds a deterministic, bounded local search over
-  initial layouts, minimizing the exact inserted-SWAP count of that router
-  using unweighted topology distances. It is a heuristic, not a global
-  optimum; it does not model direction-correction cost, gate duration, or
-  calibration, and explicit source SWAP operations retain identity placement.
-  Direction, calibration, pulse code, and hardware execution are
-  not modeled.
-- **Validated quantum circuit IR foundation.** `quantum_ir::QuantumIr` provides
-  explicit qubit/classical widths and distinct typed operand IDs, with a
-  checked adapter from legacy circuits and a validating builder. It rejects
-  invalid operand ranges, repeated two-qubit operands, non-finite gate angles,
-  invalid noise parameters, and non-binary classical conditions. Existing
-  `Circuit` execution and serialization remain unchanged.
-- **Width-preserving typed-IR boundaries.** `parse_qasm_ir` and the `QuantumIr`
-  JSON APIs preserve declared idle qubit/classical bits. Typed JSON loading
-  validates operand ranges, conditions, and exact gate/channel parameter
-  counts. The optimizer now exposes typed identity-removal, adjacent
-  inverse-pair cancellation and rotation-fusion passes plus a fixed-order
-  typed optimization pipeline; they retain declared widths. Rotation fusion
-  inherits the legacy `1e-10` near-zero approximation threshold, skips
-  non-finite sums, and treats angle normalization as equivalent up to global
-  phase. Other passes remain on the legacy `Circuit`.
-- **External integral adapter seam.** `ElectronIntegrals::from_arrays` accepts
-  overlap, kinetic, nuclear-attraction and electron-repulsion arrays from an
-  external provider, validating shapes, finite values and one-/two-electron
-  symmetries. Python gains `electron_integrals_from_arrays`. Two tests round-trip
-  H2 integrals and reject malformed arrays. The library-specific GBasis /
-  ModelHamiltonian adapter remains issue #7.
-- **Closed issue work: PSD diagonal repair, QNG training, NARMA-10 and a notebook.**
-  `stabilize_kernel_matrix_with_diagonal` restores unit diagonal by disclosed
-  correlation normalization; the existing function is unchanged.
-  `train_binary_classifier_qng` averages the pure-state QFIM over each minibatch
-  and precondition gradients through Adam. `tools/benchmark_qml.py` now reports
-  NARMA-10 against lag-feature ridge (quantum RMSE 0.1344, classical 0.0105),
-  and a deterministic kernel notebook was added.
-
-### Fixed
 - **NARMA-10 input scale.** The first benchmark run produced `NaN` because the
   recurrence diverged with unscaled inputs. Inputs are now scaled by 0.2 and the
   scale is recorded in the artifact config.
@@ -248,18 +169,6 @@
   and `tests/chemistry_adapt_vqe.rs`, including an independent occupation-basis
   fermionic Hamiltonian and the analytic action of `exp(-i theta P/2)`.
 
-### Changed
-- **The REPL `help` text is now a sectioned, column-aligned table.** It was one
-  undifferentiated block whose continuation lines were indented anywhere from 2
-  to 30+ spaces depending on the entry, so nothing lined up and the long
-  entries (`qaoa-transfer`, `vqe-subscore`, `gas`) were unreadable. Commands are
-  grouped into SESSION AND STATE, CIRCUIT, OBSERVABLES, VARIATIONAL AND QML,
-  ALGORITHMS, SYMBOLIC MATH and GENERAL; the command column is 26 characters and
-  every description starts at column 30, wrapping at 100 columns. Verified by
-  rendering the live output and checking all 53 entry rows and 55 continuation
-  rows start at exactly column 30 with no line over 100 columns.
-
-### Fixed
 - **`qec::blossom_match` returned an empty matching even for two nodes.** Its
   hand-written primal-dual loop had integer dual variables that never made a
   unit-weight edge tight. It now delegates to the validated `integer-blossom`
@@ -292,7 +201,6 @@
 - **`noise_model.rs` went 3/245 -> 214/245 lines covered**, measured by tarpaulin
   on this branch (`71.71%`, 12157/16952).
 
-### Fixed
 - **`qft_circuit` returned the inverse DFT under a qubit reversal.** Its
   controlled phase was a CNOT-Rz-CNOT sandwich — an anti-controlled rotation:
   the probabilities were right, so the error was invisible to amplitude-only
@@ -313,7 +221,186 @@
   half-integer phases, and dependence on the supplied unitary.
 
 
+- **OpenQASM output preserves optimized-away idle qubits.** The batch optimizer now exports with the original declared register width, so independent simulators compare operators in the same Hilbert space. SWAP gates export as equivalent three-CNOT sequences for broader OpenQASM 2 parser compatibility.
+- **CI lint compatibility.** Collapsed nested condition checks and iterator simplifications keep the current Clippy toolchain clean across targets.
+- **Hardware routing preserves circuit semantics.** Non-local CNOT/CZ gates now move an endpoint to an adjacent site, apply the gate, then restore the temporary placement; non-local SWAPs are decomposed into adjacent SWAPs. A new fallible `try_route_to_hardware` reports invalid and disconnected topologies without partially mutating the circuit. The legacy `route_to_hardware` API remains as a deprecated compatibility wrapper.
+- **`PauliString::commutes` returned the opposite boolean** (it reported
+  anticommutation). The method was unused elsewhere, so no existing behaviour
+  changed, but the new QEC noise decoder depends on the corrected sense.
+
+
+- **`url` 2.5.8 -> 2.5.9**, which closes RUSTSEC-2026-0592 (stack overflow in
+  `Url::origin()` on nested `blob:` URLs). `url` arrives transitively through
+  `reqwest`; `form_urlencoded` moved 1.2.2 -> 1.2.3 with it. `cargo audit` is
+  green again — the only remaining entry is RUSTSEC-2024-0436, an unmaintained
+  `paste`, which is explicitly ignored.
+- **`quantumforge shots` printed `": 200"`** for a circuit with no `Measure`
+  operations — one empty bitstring carrying every shot, because
+  `Circuit::run_shots` reports whatever classical bits the circuit writes and
+  the CLI added none. The CLI now samples every qubit when the circuit declares
+  no measurements and uses the circuit's own `Measure[q,c]` mapping otherwise.
+  Added `Circuit::has_measurements()` so callers can check; the usage text
+  documents the behaviour.
+- **`quantumforge demo` panicked at the end.** The final data-encoded QNN
+  section reused the four-element `initial_weights` from the earlier
+  four-parameter `VariationalQnn` on a one-parameter `ParameterizedCircuit`,
+  so `mse_loss_and_gradient` returned `InvalidParameterCount { expected: 1,
+  actual: 4 }` and `.expect("QNN batch")` aborted. The demo now trains from a
+  one-element start and reaches loss 0.190254 -> 0.000000. This had been
+  invisible because the demo's own output ends cleanly several lines earlier and
+  no test ran it to completion.
+- **`quantumforge demo` printed a hard-coded `QuantumForge 0.1` banner** on a
+  0.2.9 crate. It now uses `CARGO_PKG_VERSION`.
+- **`Grover::run` returned `{[]: shots}`** — `Grover::build()` appends no
+  measurement operations, so `run_shots` produced one empty bitstring instead of
+  a per-qubit outcome. `run` now adds `measure(i, i)`; `build`'s docs state that
+  it leaves measurement to the caller. This also fixed
+  `GroverAdaptive::search`, which took the most frequent "state" from those
+  counts and indexed an empty bitstring — a panic at
+  `algorithms_templates.rs:437`. The REPL had been working around it by adding
+  the measurements itself, and the only internal Grover test asserts the circuit
+  is non-empty rather than running it.
+- **A previous entry here claimed CI compiles the `gpu` feature. It does not.**
+  cudarc's build script probes for `include/cuda.h` at build time, so `gpu`
+  needs the CUDA toolkit headers even though it loads the driver dynamically at
+  runtime. It compiled on this machine only because CUDA is installed here; on a
+  GPU-less runner it fails with "Unable to find `include/cuda.h`". The matrix
+  entry has been removed and `docs/wiki/GPU-Acceleration.md` now states that
+  neither CUDA feature is CI-covered. Verifying `gpu` needs
+  `cargo check --features gpu` on a machine with the toolkit.
+- `python/README.md`'s quickstart showed `[0.5, 0.0, 0.0, 0.5]` for
+  `probabilities()`; the actual value is `0.5000000000000001` for the two
+  non-zero entries (1/sqrt(2) squared in binary floating point).
+- **The stabilizer tableau was wrong in six ways**, all found by the new Python
+  binding and all now covered by `tests/stabilizer.rs` (the module previously
+  had no tests at all):
+  - `measure` searched all `2n` rows, so when the first row anticommuting with
+    `Z_q` was a *destabilizer* the code indexed `r + n` out of bounds and
+    panicked. It now searches the `n` stabilizer rows.
+  - `measure` overwrote stabilizer row `r` with `±Z_q` before copying it to the
+    destabilizer row, so the copy read the new row.
+  - `cnot` applied `X_c -> X_c X_t` and `Z_t -> Z_c Z_t` with the operands
+    swapped, giving the stabilizer group of a different state.
+  - `h` multiplied a Y row by `i`; `H Y H = -Y` requires `-1`.
+  - `s` dropped the factor of `i` on the `Y -> -X` path.
+  - `equivalent` was a stub returning `self.n == other.n`, so it called any two
+    same-width tableaux equal. It now compares stabilizer groups by reducing
+    each to row echelon form with phases.
+  - the deterministic branch of `measure` summed the phases of whichever
+    stabilizers had `Z` on the measured qubit. That is only right when those rows
+    carry no `X` support; otherwise it returns the wrong outcome (a Bell state
+    measured on one qubit, then the other, disagreed). It now projects onto the
+    destabilizer dual basis to find the combination equal to `±Z_q`.
+- **`measure` returned a fixed `false` on the random branch**, with a comment
+  saying "real impl uses RNG". `measure_seeded(q, seed)` and
+  `measure_with_rng(q, rng)` now draw a real, reproducible outcome; `measure`
+  keeps its fixed result and says so.
+- **Four extension functions were registered but never re-exported**, so
+  `import quantumforge` could not reach them: `thermal_gibbs`,
+  `shot_noise_temperature`, `vqt`, `dissipative_prepare`.
+- `StabilizerTableau::num_qubits` and `Clone` on `AdiabaticSchedule` added;
+  both were needed by the bindings and are generally useful.
+
 ### Added
+
+- **`GapFokkerPlanck`: a derived solver for the leading-gap Fokker-Planck
+  equation.** The gap δ = z₁ − z₂ obeys `dδ = 4 coth(δ) ds + 2 dB`, derived from
+  Eq. (90) by taking the drift difference D₁ − D₂, whose n ≥ 3 terms vanish
+  exponentially in the localized regime, and by the operator identity
+  `Σₙ∂²_{zₙ} → 2∂²_δ`. It is exact for N = 2 and asymptotically exact for
+  general N. This is the quantity the entropy is dominated by, since
+  ν(t) = e^{−2δ} (Eqs. 14 and 63 of the reference). The grid is cell-centred so
+  nothing sits on the δ = 0 singularity, and the advective CFL `dt ≤ dz/f_max`
+  with `f_max = 4 coth(dz)` binds before the diffusive one.
+  `drift_max`, `two_point_ratio_grid` and `mean_two_point_ratio` expose the drift
+  bound and `E[e^{−2δ}]`; `coordinate`, `grid_step` and `time_step` let callers
+  normalize output the way `FokkerPlanck2D` already allowed.
+- **`examples/monitored_circuits.rs`.** Runs the Lyapunov spectra for weak and
+  projective measurements, the long-time drift velocities, and
+  `GapFokkerPlanck` forward in rescaled time, printing the measured gap
+  velocity so the 4 predicted by c₁ − c₂ can be read off the output. The module
+  had 40 integration tests and no runnable example, so nothing showed what it
+  does. It reports 4.0159 against 4.0000, a 0.4% error from upwind truncation,
+  and states that the projective spectrum is undefined for n > M rather than
+  printing a column of NaNs.
+- **`docs/wiki/DMPK-and-Monitored-Circuits.md`.** Documents the module, the
+  DMPK/Fokker-Planck model, the gap derivation, and what is claimed versus not.
+  The gap equation is labelled as derived here, since the reference treats the
+  separation only through its improved two-point distribution (Eq. 157).
+- **Typed OpenQASM compiler entry point.** `compiler::compile_qasm2` parses
+  OpenQASM 2.0 into validated `QuantumIr` and runs the typed local optimizer;
+  callers can disable optimization with `CompileOptions::unoptimized`.
+  `quantumforge compile --input FILE|-` emits width-preserving IR JSON. This
+  generic output does not target-lower the circuit or establish hardware
+  execution compatibility.
+- **Constrained target-neutral lowering API.** `TargetProfile` validates an
+  undirected coupling graph and CX-or-CZ native entangler choice.
+  `compile_qasm2_for_target` routes remote interactions with swap-and-restore
+  and decomposes CX/CZ/SWAP to the selected entangler basis. `LoweredProgram`
+  retains logical/physical widths and round-trips a metadata-bearing JSON
+  artifact, validating the embedded topology, layout, and entangler constraints
+  when loading it. Target profiles also declare supported one-qubit gate
+  families, measurement, and classical control; unsupported operations fail
+  with operation-indexed diagnostics rather than being emitted as if supported.
+  Optional `directed_cx_edges` now supports native CNOT direction constraints.
+  Reversal uses the proven H-H-CX-H-H sequence, records
+  `direction_corrections`, and rejects missing reverse edges or native H support
+  with precise diagnostics. Absent direction metadata preserves undirected
+  target-profile and lowered-artifact compatibility.
+  Neutral profiles and lowered artifacts now participate in the `compile`
+  CLI through `--target`; target JSON round-trips through the library and
+  retains all existing generic `compile` behavior when `--target` is omitted.
+  Optional `one_qubit_basis: "rz_h"` performs bounded RZ/H lowering for
+  existing fixed gates and Rx/Ry/Rz parameters. Decompositions preserve unitary
+  equivalence up to circuit-global phase and preserve conditional operations;
+  incomplete RZ/H native-gate lists are rejected. No general arbitrary-basis
+  synthesis is claimed.
+  `QuantumIr::logical_schedule` now reports deterministic ASAP logical layers,
+  operation/frontier indices, per-qubit and classical depths, and maximum
+  parallelism. Conditional operations conservatively create barriers.
+  `compile --schedule` emits this analysis; lowered JSON includes it for
+  round-trip validation. This is logical scheduling only.
+  `InitialPlacement::InteractionDegree` provides a bounded cost-aware layout
+  option: it ranks logical interaction degree against physical coupling degree
+  and reports explicit initial/final logical-to-physical mappings. Identity
+  placement remains the default; final mapping remains the initial permutation
+  because the existing router restores temporary swaps.
+  `InitialPlacement::SwapCount` adds a deterministic, bounded local search over
+  initial layouts, minimizing the exact inserted-SWAP count of that router
+  using unweighted topology distances. It is a heuristic, not a global
+  optimum; it does not model direction-correction cost, gate duration, or
+  calibration, and explicit source SWAP operations retain identity placement.
+  Direction, calibration, pulse code, and hardware execution are
+  not modeled.
+- **Validated quantum circuit IR foundation.** `quantum_ir::QuantumIr` provides
+  explicit qubit/classical widths and distinct typed operand IDs, with a
+  checked adapter from legacy circuits and a validating builder. It rejects
+  invalid operand ranges, repeated two-qubit operands, non-finite gate angles,
+  invalid noise parameters, and non-binary classical conditions. Existing
+  `Circuit` execution and serialization remain unchanged.
+- **Width-preserving typed-IR boundaries.** `parse_qasm_ir` and the `QuantumIr`
+  JSON APIs preserve declared idle qubit/classical bits. Typed JSON loading
+  validates operand ranges, conditions, and exact gate/channel parameter
+  counts. The optimizer now exposes typed identity-removal, adjacent
+  inverse-pair cancellation and rotation-fusion passes plus a fixed-order
+  typed optimization pipeline; they retain declared widths. Rotation fusion
+  inherits the legacy `1e-10` near-zero approximation threshold, skips
+  non-finite sums, and treats angle normalization as equivalent up to global
+  phase. Other passes remain on the legacy `Circuit`.
+- **External integral adapter seam.** `ElectronIntegrals::from_arrays` accepts
+  overlap, kinetic, nuclear-attraction and electron-repulsion arrays from an
+  external provider, validating shapes, finite values and one-/two-electron
+  symmetries. Python gains `electron_integrals_from_arrays`. Two tests round-trip
+  H2 integrals and reject malformed arrays. The library-specific GBasis /
+  ModelHamiltonian adapter remains issue #7.
+- **Closed issue work: PSD diagonal repair, QNG training, NARMA-10 and a notebook.**
+  `stabilize_kernel_matrix_with_diagonal` restores unit diagonal by disclosed
+  correlation normalization; the existing function is unchanged.
+  `train_binary_classifier_qng` averages the pure-state QFIM over each minibatch
+  and precondition gradients through Adam. `tools/benchmark_qml.py` now reports
+  NARMA-10 against lag-feature ridge (quantum RMSE 0.1344, classical 0.0105),
+  and a deterministic kernel notebook was added.
+
 - **Dense simulation memory preflight.** `simulation_plan::estimate_dense_memory` and `quantumforge estimate QUBITS [MEMORY_BUDGET_MIB]` report checked lower-bound state-vector and density-matrix payload sizes and budget fit. Budgeted constructors for zero state vectors and maximally mixed density matrices reject oversized payload allocations; workspaces remain outside this initial budget scope.
 - **Compiler comparison evidence.** The optional Qiskit validator now exercises a fixed-seed synthetic corpus and compares equivalence, two-qubit gate count, depth, and single-run compile time; it can write a JSON artifact for review.
 - **SHA-256 experiment artifact digests.** Optimization reports use schema version 3 and include SHA-256 digests for canonical input and output circuits, while retaining legacy FNV fingerprints.
@@ -434,17 +521,6 @@
     `ConfusionMatrix::mitigate`. A 10% symmetric readout on `<Z>` scales it by
     0.8; mitigation recovers the exact value (`examples/readout_vqe.rs`).
 
-### Fixed
-- **OpenQASM output preserves optimized-away idle qubits.** The batch optimizer now exports with the original declared register width, so independent simulators compare operators in the same Hilbert space. SWAP gates export as equivalent three-CNOT sequences for broader OpenQASM 2 parser compatibility.
-- **CI lint compatibility.** Collapsed nested condition checks and iterator simplifications keep the current Clippy toolchain clean across targets.
-- **Hardware routing preserves circuit semantics.** Non-local CNOT/CZ gates now move an endpoint to an adjacent site, apply the gate, then restore the temporary placement; non-local SWAPs are decomposed into adjacent SWAPs. A new fallible `try_route_to_hardware` reports invalid and disconnected topologies without partially mutating the circuit. The legacy `route_to_hardware` API remains as a deprecated compatibility wrapper.
-- **`PauliString::commutes` returned the opposite boolean** (it reported
-  anticommutation). The method was unused elsewhere, so no existing behaviour
-  changed, but the new QEC noise decoder depends on the corrected sense.
-
-## [Unreleased]
-
-### Added
 - `Circuit::has_measurements()`, so a caller can tell whether `run_shots` will
   report real classical bits or a single empty one.
 - `tests/numeric_ir.rs` (7 tests) and `tests/cli_main.rs` (11 tests), covering
@@ -476,80 +552,26 @@
   checks, and `test_exports.py` now also catches extension functions the shim
   forgets to re-export.
 
-### Fixed
-- **`url` 2.5.8 -> 2.5.9**, which closes RUSTSEC-2026-0592 (stack overflow in
-  `Url::origin()` on nested `blob:` URLs). `url` arrives transitively through
-  `reqwest`; `form_urlencoded` moved 1.2.2 -> 1.2.3 with it. `cargo audit` is
-  green again — the only remaining entry is RUSTSEC-2024-0436, an unmaintained
-  `paste`, which is explicitly ignored.
-- **`quantumforge shots` printed `": 200"`** for a circuit with no `Measure`
-  operations — one empty bitstring carrying every shot, because
-  `Circuit::run_shots` reports whatever classical bits the circuit writes and
-  the CLI added none. The CLI now samples every qubit when the circuit declares
-  no measurements and uses the circuit's own `Measure[q,c]` mapping otherwise.
-  Added `Circuit::has_measurements()` so callers can check; the usage text
-  documents the behaviour.
-- **`quantumforge demo` panicked at the end.** The final data-encoded QNN
-  section reused the four-element `initial_weights` from the earlier
-  four-parameter `VariationalQnn` on a one-parameter `ParameterizedCircuit`,
-  so `mse_loss_and_gradient` returned `InvalidParameterCount { expected: 1,
-  actual: 4 }` and `.expect("QNN batch")` aborted. The demo now trains from a
-  one-element start and reaches loss 0.190254 -> 0.000000. This had been
-  invisible because the demo's own output ends cleanly several lines earlier and
-  no test ran it to completion.
-- **`quantumforge demo` printed a hard-coded `QuantumForge 0.1` banner** on a
-  0.2.9 crate. It now uses `CARGO_PKG_VERSION`.
-- **`Grover::run` returned `{[]: shots}`** — `Grover::build()` appends no
-  measurement operations, so `run_shots` produced one empty bitstring instead of
-  a per-qubit outcome. `run` now adds `measure(i, i)`; `build`'s docs state that
-  it leaves measurement to the caller. This also fixed
-  `GroverAdaptive::search`, which took the most frequent "state" from those
-  counts and indexed an empty bitstring — a panic at
-  `algorithms_templates.rs:437`. The REPL had been working around it by adding
-  the measurements itself, and the only internal Grover test asserts the circuit
-  is non-empty rather than running it.
-- **A previous entry here claimed CI compiles the `gpu` feature. It does not.**
-  cudarc's build script probes for `include/cuda.h` at build time, so `gpu`
-  needs the CUDA toolkit headers even though it loads the driver dynamically at
-  runtime. It compiled on this machine only because CUDA is installed here; on a
-  GPU-less runner it fails with "Unable to find `include/cuda.h`". The matrix
-  entry has been removed and `docs/wiki/GPU-Acceleration.md` now states that
-  neither CUDA feature is CI-covered. Verifying `gpu` needs
-  `cargo check --features gpu` on a machine with the toolkit.
-- `python/README.md`'s quickstart showed `[0.5, 0.0, 0.0, 0.5]` for
-  `probabilities()`; the actual value is `0.5000000000000001` for the two
-  non-zero entries (1/sqrt(2) squared in binary floating point).
-- **The stabilizer tableau was wrong in six ways**, all found by the new Python
-  binding and all now covered by `tests/stabilizer.rs` (the module previously
-  had no tests at all):
-  - `measure` searched all `2n` rows, so when the first row anticommuting with
-    `Z_q` was a *destabilizer* the code indexed `r + n` out of bounds and
-    panicked. It now searches the `n` stabilizer rows.
-  - `measure` overwrote stabilizer row `r` with `±Z_q` before copying it to the
-    destabilizer row, so the copy read the new row.
-  - `cnot` applied `X_c -> X_c X_t` and `Z_t -> Z_c Z_t` with the operands
-    swapped, giving the stabilizer group of a different state.
-  - `h` multiplied a Y row by `i`; `H Y H = -Y` requires `-1`.
-  - `s` dropped the factor of `i` on the `Y -> -X` path.
-  - `equivalent` was a stub returning `self.n == other.n`, so it called any two
-    same-width tableaux equal. It now compares stabilizer groups by reducing
-    each to row echelon form with phases.
-  - the deterministic branch of `measure` summed the phases of whichever
-    stabilizers had `Z` on the measured qubit. That is only right when those rows
-    carry no `X` support; otherwise it returns the wrong outcome (a Bell state
-    measured on one qubit, then the other, disagreed). It now projects onto the
-    destabilizer dual basis to find the combination equal to `±Z_q`.
-- **`measure` returned a fixed `false` on the random branch**, with a comment
-  saying "real impl uses RNG". `measure_seeded(q, seed)` and
-  `measure_with_rng(q, rng)` now draw a real, reproducible outcome; `measure`
-  keeps its fixed result and says so.
-- **Four extension functions were registered but never re-exported**, so
-  `import quantumforge` could not reach them: `thermal_gibbs`,
-  `shot_noise_temperature`, `vqt`, `dissipative_prepare`.
-- `StabilizerTableau::num_qubits` and `Clone` on `AdiabaticSchedule` added;
-  both were needed by the bindings and are generally useful.
+### Changed
+
+- **The REPL `help` text is now a sectioned, column-aligned table.** It was one
+  undifferentiated block whose continuation lines were indented anywhere from 2
+  to 30+ spaces depending on the entry, so nothing lined up and the long
+  entries (`qaoa-transfer`, `vqe-subscore`, `gas`) were unreadable. Commands are
+  grouped into SESSION AND STATE, CIRCUIT, OBSERVABLES, VARIATIONAL AND QML,
+  ALGORITHMS, SYMBOLIC MATH and GENERAL; the command column is 26 characters and
+  every description starts at column 30, wrapping at 100 columns. Verified by
+  rendering the live output and checking all 53 entry rows and 55 continuation
+  rows start at exactly column 30 with no line over 100 columns.
 
 ### Documentation
+
+- **The changelog's `[Unreleased]` section is consolidated and released as
+  `[0.3.0]`.** It had two `[Unreleased]` sections and the `Fixed`/`Added`/
+  `Changed`/`Documentation` headings repeated eleven times across them, which is
+  what repeated appends leave behind. All 90 unreleased bullets are preserved in
+  order and grouped under one heading each; the bullet set diffs identical
+  before and after.
 - `docs/README.md` lists every example. `bench_gpu_lanczos` was removed: it
   duplicated `bench_dmrg` and printed `gpu` as the backend label while running
   the plain CPU `DMRG`, so its output claimed a backend it never used. It was

@@ -24,3 +24,7 @@ target/wheels/
 dist/
 # cargo-fuzz build output (its own workspace)
 fuzz/target/
+
+# Cargo profiling/coverage output (llvm-cov, -C instrument-coverage)
+*.profraw
+*.profraw.*
