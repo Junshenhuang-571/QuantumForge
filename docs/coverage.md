@@ -16,9 +16,20 @@ python scripts/module_test_coverage.py --fail
 ```
 
 It is a proxy — a mention is not an assertion — but it catches the zero case
-cheaply. Current state: **37 public modules, none at zero**, with `serialize` and
+cheaply. Current state: **41 public modules, none at zero**, with `serialize` and
 `python` reached through `Circuit::{to_json, from_json}` and the Python binding
 scripts respectively (both listed explicitly in the script rather than implied).
+The four modules added since the counts were last written are `monitored_circuits`,
+with `tests/monitored_circuits.rs` and now `examples/monitored_circuits.rs`.
+
+> **The line-coverage percentages below are from commit `621e7ac` (2026-12-07) and
+> are stale as of the DMPK work.** They have deliberately not been refreshed: a
+> tarpaulin run takes about 40 minutes and no campaign has been run since, so any
+> updated figure quoted here would be invented. What has changed on the source side
+> since that run, all of it in `src/monitored_circuits.rs`, is recorded below. The
+> `stabilizer` precedent this whole document exists for — seven bugs in a module with
+> no test file — is the reason not to write a plausible number instead of a measured
+> one.
 
 ## Line coverage
 
@@ -126,6 +137,27 @@ fixed in commit `a643860`.
 `NumericIrError::UnsupportedScalarExpression` is documented as unreachable:
 `ScalarExpr` is a closed enum of thirteen variants and `lower_scalar` handles all
 thirteen. Do not write a test asserting it.
+
+### What changed on the source side since `621e7ac`
+
+Not measured — listed so the next campaign knows what moved and can size the run.
+All of it is in `src/monitored_circuits.rs`, `tests/monitored_circuits.rs` and
+`examples/monitored_circuits.rs`.
+
+- `improved_long_time_pdf_z1_z2` gained a normalization fix and a test that
+  integrates it over the ordered chamber, which is where the previous
+  normalization error was visible.
+- `FokkerPlanck2D`'s D₂ drift sign was corrected; `GapFokkerPlanck` was added as
+  a derived one-coordinate closure; and a cross-check test now evolves both and
+  compares their mean gaps. That test is the reason the D₂ sign error was found
+  at all, so it should show as covering a line range that previously passed with
+  a wrong value.
+- `improved_pair_normalization` replaced `improved_pair_validity`, which claimed
+  to report a normalization bound and did not.
+
+Two of those are correctness fixes in code the previous campaign counted as
+covered, which is the case `stabilizer` is quoted for at the top of this file:
+line coverage was high and the answers were wrong.
 
 Reproduce with:
 

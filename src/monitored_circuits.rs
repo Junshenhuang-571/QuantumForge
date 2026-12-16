@@ -248,6 +248,37 @@ pub fn long_time_pdf(z: &[f64], s: f64, c: &[f64]) -> f64 {
 }
 
 /// Improved long-time joint PDF for z₁, z₂ (Eq. 154)
+///
+/// # Validity
+///
+/// This is a localized-regime approximation to the marginal of the leading
+/// pair: it is obtained by treating z₃…z_N as lognormal and the leading pair
+/// exactly, so it inherits the Gaussian envelope of that simplification. The
+/// two coordinates are then independent Gaussians of variance `2s` centred at
+/// `c₁s` and `c₂s`, restricted to the chamber `z₁ ≥ z₂`.
+///
+/// The density is normalized **only when the two velocities differ by 4**, which
+/// is the gap velocity `c₁ − c₂` the module derives from
+/// [`asymptotic_drift_velocities`]. For any other pair it carries a scale factor
+/// of `(c₁ − c₂)/4`, and [`improved_pair_normalization`] returns it. The reason
+/// is the prefactor `ζ/(4s)(1 − e^{−2ζ})`, which tends to `ζ/4s` once the
+/// separation exceeds the level-repulsion length, so the integral tends to
+/// `(c₁ − c₂)/4` rather than to 1.
+///
+/// The criterion is therefore the velocities, not the time. This was measured
+/// rather than assumed: the integral is 1.000000 at every s from 0.02 to 2 for
+/// `c = (14, 10)`, while a smaller *time* does not rescue a bad *pair* — at
+/// `s = 0.4` with `c = (6, 2)` the density still integrates to 1, because that
+/// pair differs by 4, and with `c = (4, 2)` it integrates to 0.53 at `s = 1`.
+/// An earlier version of this note claimed the criterion was how much of the
+/// separation distribution falls inside the chamber; that quantity tracks
+/// neither the measured integral nor `(c₁ − c₂)/4`, and it was removed.
+///
+/// Restrictions on what this returns cannot be enforced without a panic, and
+/// that would break the older shape-only test, which uses `c = (6, 2)` at
+/// `s = 0.4` — a valid velocity pair, checking ordering and support rather than
+/// scale. Callers working outside the regime get the right shape and the wrong
+/// scale, and [`improved_pair_normalization`] tells them by how much.
 pub fn improved_long_time_pdf_z1_z2(z1: f64, z2: f64, s: f64, c1: f64, c2: f64) -> f64 {
     if s <= 0.0 || z1 <= z2 {
         return 0.0;
@@ -263,6 +294,29 @@ pub fn improved_long_time_pdf_z1_z2(z1: f64, z2: f64, s: f64, c1: f64, c2: f64) 
     let gaussian =
         (-((z1 - c1 * s).powi(2) + (z2 - c2 * s).powi(2)) / (4.0 * s)).exp() / (4.0 * PI * s);
     prefactor * gaussian
+}
+
+/// Expected total mass of [`improved_long_time_pdf_z1_z2`] at leading order,
+/// which is `(c₁ − c₂)/4`.
+///
+/// The density is normalized only when this returns 1, i.e. when the two drift
+/// velocities differ by 4 — the gap velocity `c₁ − c₂` that the module derives
+/// from `asymptotic_drift_velocities`. Measured by numerically integrating the
+/// density over the ordered chamber: the integral is 1.000000 for `c = (14, 10)`,
+/// `(6, 2)` and `(8, 4)`, all of which differ by 4, and 3.000000 for `(14, 2)`
+/// and 0.531225 for `(4, 2)`, matching `(c₁ − c₂)/4` to within the width of the
+/// separation distribution.
+///
+/// The reason is visible in the prefactor `ζ/(4s)(1 − e^{−2ζ})`, which tends to
+/// `ζ/4s` once the separation is larger than the level-repulsion length 1/2.
+/// The ζ distribution then concentrates near `(c₁ − c₂)s` with width `√(4s)`, so
+/// the integral tends to `(c₁ − c₂)/4`.
+///
+/// Use this to check a caller's velocities before trusting the density: any
+/// pair that is not separated by 4 gives a density scaled by the amount this
+/// returns, and no assertion inside the module can recover the constant.
+pub fn improved_pair_normalization(c1: f64, c2: f64) -> f64 {
+    (c1 - c2) / 4.0
 }
 
 /// Finite-difference solver for the **gap** process δ = z₁ − z₂, the distance
@@ -854,15 +908,22 @@ impl FokkerPlanck2D {
                     let z1 = self.coordinate(i);
                     let z2 = self.coordinate(j);
 
-                    // Drift at each of the four cell faces. D = 2 coth
-                    // diverges as ~2/Δ on the diagonal, which is why the
-                    // conservative upwind flux form is required: the naive
+                    // Drift at each of the four cell faces. Dₙ = 2 Σ_{m≠n} coth
+                    // reduces to D₁ = 2 coth(z₁ − z₂) and D₂ = 2 coth(z₂ − z₁)
+                    // for the two-coordinate equation, so the two drift terms
+                    // carry opposite signs: D₁ pushes z₁ up and D₂ pushes z₂
+                    // down, which is what opens the gap. Writing D₂ with the
+                    // same sign as D₁ cancels the separation drift and leaves
+                    // the gap to pure diffusion — a bug this cross-check found.
+                    //
+                    // D = 2 coth diverges as ~2/Δ on the diagonal, which is why
+                    // the conservative upwind flux form is required: the naive
                     // (D_i P_i − D_{i−1} P_{i−1})/dz split leaves the scheme
                     // unstable whenever |dt/dz²| is comparable to 1/Δ_min.
                     let d1_left = 2.0 * coth((z1 - 0.5 * self.dz) - z2);
                     let d1_right = 2.0 * coth((z1 + 0.5 * self.dz) - z2);
-                    let d2_left = 2.0 * coth(z1 - (z2 - 0.5 * self.dz));
-                    let d2_right = 2.0 * coth(z1 - (z2 + 0.5 * self.dz));
+                    let d2_left = 2.0 * coth((z2 - 0.5 * self.dz) - z1);
+                    let d2_right = 2.0 * coth((z2 + 0.5 * self.dz) - z1);
 
                     // Upwind flux F = D·P: the value carried across a face comes from the
                     // cell the flow originates in (`from_lower` when the drift

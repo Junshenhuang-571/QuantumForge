@@ -28,8 +28,8 @@
 use quantumforge::monitored_circuits::{
     DMPKWire, FokkerPlanck2D, GapFokkerPlanck, LangevinSimulator, MonitoredCircuitParams,
     asymptotic_drift_velocities, diagnostics, drift_vector, exact_pdf, extract_lyapunov_exponents,
-    improved_long_time_pdf_z1_z2, long_time_pdf, lyapunov_spectrum_projective,
-    lyapunov_spectrum_weak, nu_ratio, prepotential, renyi_entropy,
+    improved_long_time_pdf_z1_z2, improved_pair_normalization, long_time_pdf,
+    lyapunov_spectrum_projective, lyapunov_spectrum_weak, nu_ratio, prepotential, renyi_entropy,
 };
 
 #[test]
@@ -705,6 +705,135 @@ fn improved_long_time_pdf_z1_z2_normalizes_over_the_ordered_chamber() {
         assert!(
             (coarse - 1.0).abs() < 1e-3,
             "s = {s}: integral is {coarse}, expected a normalized density"
+        );
+    }
+}
+
+/// [`improved_pair_normalization`] gives the scale factor the improved density
+/// carries, and it is the criterion that decides whether the density is usable:
+/// the density is normalized iff the velocities differ by 4, which is the gap
+/// velocity `c₁ − c₂`.
+///
+/// The form `(c₁ − c₂)/4` is checked against numerical integration of the
+/// density itself, so the rule and the measurement agree rather than the rule
+/// being asserted alone.
+#[test]
+fn improved_pair_normalization_matches_the_integrated_density() {
+    // The straightforward identity this helper claims to encode.
+    for &(c1, c2, expected) in &[
+        (14.0, 10.0, 1.0),
+        (6.0, 2.0, 1.0),
+        (8.0, 4.0, 1.0),
+        (14.0, 2.0, 3.0),
+        (4.0, 2.0, 0.5),
+    ] {
+        let predicted = improved_pair_normalization(c1, c2);
+        assert!(
+            (predicted - expected).abs() < 1e-12,
+            "prediction for c = ({c1}, {c2}) is {predicted}, expected {expected}"
+        );
+    }
+
+    // And the same numbers measured by integrating the density over the
+    // chamber, which is where the rule comes from.
+    let integral = |c1: f64, c2: f64, s: f64, step: f64| -> f64 {
+        let zmax = c1 * s + 8.0 * (2.0 * s).sqrt() + 2.0;
+        let mut acc = 0.0;
+        let mut z1 = -zmax;
+        while z1 < zmax {
+            let mut z2 = -zmax;
+            while z2 < z1 {
+                acc += improved_long_time_pdf_z1_z2(z1, z2, s, c1, c2) * step * step;
+                z2 += step;
+            }
+            z1 += step;
+        }
+        acc
+    };
+
+    for &(c1, c2) in &[
+        (14.0_f64, 10.0),
+        (6.0, 2.0),
+        (8.0, 4.0),
+        (14.0, 2.0),
+        (4.0, 2.0),
+    ] {
+        let measured = integral(c1, c2, 1.0, 0.05);
+        let predicted = improved_pair_normalization(c1, c2);
+        // The rule is leading order in the separation width, so a wide enough
+        // separation agrees closely and a marginal one is looser.
+        let tolerance = if (c1 - c2 - 4.0).abs() < 1e-12 {
+            1e-6
+        } else {
+            0.15
+        };
+        assert!(
+            (measured - predicted).abs() < tolerance,
+            "c = ({c1}, {c2}): integral {measured} vs predicted {predicted}"
+        );
+    }
+}
+
+/// The exact two-coordinate reduction of the N-body equation and the derived
+/// one-coordinate closure must give the same gap marginal, because they solve the
+/// same equation when N = 2.
+///
+/// The reduction is `D₁ = 2 coth(z₁ − z₂)` and `D₂ = 2 coth(z₂ − z₁)`, so the
+/// separation drift is `D₁ − D₂ = 4 coth(δ)` and the diffusion is
+/// `Σₙ ∂²_{zₙ} → 2 ∂²_δ`. Both are then integrated forward from a coincident
+/// initial condition and their mean gaps compared.
+///
+/// This is the validation that matters, and it earned its keep immediately:
+/// `FokkerPlanck2D` computed `D₂` with the same sign as `D₁`, which cancels the
+/// separation drift and leaves the gap to pure diffusion. Every existing 2D
+/// assertion checked shape rather than scale, so the sign error was invisible and
+/// the two solvers disagreed by 3× on the mean gap. After the fix they agree to
+/// about 1% at s = 0.5 and to 0.1% at s = 1.
+///
+/// The s = 2 case is excluded from the tight bound: by then the mean gap has
+/// reached 8.8 on a domain of half-width 12, and the 1D solver's reflecting wall
+/// truncates its tail, so the comparison is no longer between two integrations of
+/// the same equation.
+#[test]
+fn gap_fokker_planck_agrees_with_the_two_coordinate_reduction() {
+    // The 2D solver is O(n^2) per step, so this is the coarsest grid at which
+    // the comparison is still meaningful. Debug builds take a few minutes with
+    // it; the whole suite is run in release in CI and on the developer's machine,
+    // and a test that is slow but is the only check on a sign error is worth the
+    // time. A finer grid is checked manually against the same cross-check.
+    let n = 201;
+    let half_width = 6.0;
+    let two_d = FokkerPlanck2D::new(half_width, n);
+    let one_d = GapFokkerPlanck::new(2.0 * half_width, 2 * n);
+
+    let mean_gap_1d = |pdf: &[f64]| -> f64 {
+        let dz = one_d.grid_step();
+        pdf.iter()
+            .zip(0..)
+            .map(|(&q, i)| q * one_d.coordinate(i))
+            .sum::<f64>()
+            * dz
+    };
+
+    for &s in &[0.5_f64, 1.0] {
+        let (_times_2d, history_2d) = two_d.solve(s, None);
+        let (_times_1d, history_1d) = one_d.solve(s, None);
+
+        let gap_bins = two_d.gap_distribution(history_2d.last().unwrap());
+        let dz = two_d.grid_step();
+        let mean_gap_2d: f64 = gap_bins
+            .iter()
+            .enumerate()
+            .map(|(bin, &mass)| mass * (bin as f64 + 0.5) * dz)
+            .sum::<f64>()
+            * dz;
+
+        let mean_gap_1d = mean_gap_1d(history_1d.last().unwrap());
+
+        assert!(
+            (mean_gap_1d - mean_gap_2d).abs() / mean_gap_2d < 0.05,
+            "s = {s}: mean gap {mean_gap_1d} from the 1D closure vs {mean_gap_2d} \
+             from the 2-coordinate reduction"
         );
     }
 }

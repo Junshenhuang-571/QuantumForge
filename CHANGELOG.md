@@ -35,6 +35,33 @@
   straddles zero, the chamber cuts part of it off, and the integral legitimately
   falls below 1 — a property of Eq. (157) as a localized-regime approximation,
   not a normalization defect.
+- **`FokkerPlanck2D` computed D₂ with the wrong sign, which cancelled the
+  separation drift.** For the two-coordinate equation D₁ = 2 coth(z₁ − z₂) and
+  D₂ = 2 coth(z₂ − z₁), so the two drift terms carry opposite signs: D₁ pushes
+  z₁ up and D₂ pushes z₂ down, and that is what opens the gap. The solver
+  evaluated D₂ as 2 coth(z₁ − z₂), the same sign as D₁, so the separation drift
+  D₁ − D₂ became exactly zero and the gap was left to pure diffusion. Measured
+  against the derived 1D closure, the mean gap was 0.857 vs 2.944 at s = 0.5 and
+  2.096 vs 8.767 at s = 2 — a factor of 3 that grows with time, exactly what a
+  missing drift term looks like. Every existing 2D assertion checked shape
+  rather than scale, so the sign error was invisible; the new
+  `gap_fokker_planck_agrees_with_the_two_coordinate_reduction` integrates both
+  solvers and compares their mean gaps, and it fails when the bug is
+  reintroduced.
+- **`improved_pair_validity` was removed: it measured the wrong quantity.** It
+  reported the fraction of the separation distribution inside the ordered chamber
+  and documented that as bounding the density's normalization, but numerical
+  integration showed the two are unrelated — the density integrates to exactly 1
+  at s = 0.02, 0.1, 0.2, 0.4, 0.7, 1 and 2 with the real velocities, while the
+  helper returned 0.61, 0.74, 0.81, 0.90, 0.95, 0.98 and 0.998 over the same
+  range. What the integral actually depends on is the velocity pair, not the
+  chamber fraction: the density is normalized iff c₁ − c₂ = 4, which is the gap
+  velocity `asymptotic_drift_velocities` gives, and carries a scale factor of
+  `(c₁ − c₂)/4` otherwise. The reason is the prefactor `ζ/(4s)(1 − e^{−2ζ})`,
+  which tends to `ζ/4s` above the level-repulsion length, so the integral tends
+  to `(c₁ − c₂)/4`. `improved_pair_normalization` replaces the helper with that
+  quantity, and its test checks the rule against numerical integration of the
+  density rather than against itself.
 - **Rustdoc intra-doc link warnings.** `cargo doc` emitted six warnings. Four
   were in `src/monitored_circuits.rs`: [`Self::renyi_entropy_weak_measurements`]
   was used from a free function where `Self` does not resolve; the index
@@ -342,6 +369,9 @@
   does. It reports 4.0159 against 4.0000, a 0.4% error from upwind truncation,
   and states that the projective spectrum is undefined for n > M rather than
   printing a column of NaNs.
+- **`improved_pair_normalization`.** Returns the scale factor the improved
+  long-time density carries, `(c₁ − c₂)/4`, so callers can tell whether their
+  velocities are the ones the approximation is normalized for.
 - **`docs/wiki/DMPK-and-Monitored-Circuits.md`.** Documents the module, the
   DMPK/Fokker-Planck model, the gap derivation, and what is claimed versus not.
   The gap equation is labelled as derived here, since the reference treats the

@@ -12,7 +12,7 @@ default-run = "qf"
 autobins = false
 keywords = ["quantum", "simulation", "quantum-computing", "vqe", "cuda"]
 categories = ["science", "simulation", "hardware-support"]
-exclude = ["dist/*", "wheeltest*/", "__pycache__/", "**/*.pyc", "target/pkg/*", "fuzz/*"]
+exclude = ["dist/*", "wheeltest*/", "__pycache__/", "**/*.pyc", "*.profraw", "*.profraw.*", "target/pkg/*", "fuzz/*"]
 
 [lib]
 crate-type = ["lib", "cdylib"]
