@@ -254,8 +254,14 @@ pub fn improved_long_time_pdf_z1_z2(z1: f64, z2: f64, s: f64, c1: f64, c2: f64) 
     }
     let zeta = z1 - z2;
     let prefactor = zeta / (4.0 * s) * (1.0 - (-2.0 * zeta).exp());
-    let gaussian = (-((z1 - c1 * s).powi(2) + (z2 - c2 * s).powi(2)) / (4.0 * s)).exp()
-        / (4.0 * PI * s).sqrt();
+    // Two independent unit Gaussians, each normalized by 1/sqrt(4πs), so the
+    // product carries the full 1/(4πs). A single sqrt here would leave the
+    // density over-counting by sqrt(4πs), which is invisible to any test that
+    // only checks the shape: an overall factor preserves ordering, positivity
+    // and support. `long_time_pdf` above gets this right by looping over each
+    // coordinate's own sqrt.
+    let gaussian =
+        (-((z1 - c1 * s).powi(2) + (z2 - c2 * s).powi(2)) / (4.0 * s)).exp() / (4.0 * PI * s);
     prefactor * gaussian
 }
 

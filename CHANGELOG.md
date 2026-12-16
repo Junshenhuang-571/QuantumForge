@@ -18,6 +18,23 @@
   crate: 0.3.0 on crates.io is 766390 bytes, so the file was committed after
   that release rather than shipped in it — the problem was repository bloat, not
   a published package.
+- **`improved_long_time_pdf_z1_z2` was not normalized.** It divided by
+  `sqrt(4πs)`, the normalizer of one Gaussian, where the product of two
+  independent unit Gaussians needs `4πs`. The density therefore integrated to
+  `sqrt(4πs)` over the ordered chamber — verified 0.5013 at s = 0.02, 1.1210 at
+  s = 0.1, 2.5066 at s = 0.5 and 5.0133 at s = 2, each equal to `sqrt(4πs)` to
+  five digits — so it over-counted by 5× at s = 2 and 11× at s = 10. Every
+  existing assertion on it checks ordering, positivity or support, all of which
+  an overall factor preserves, so the error had been test-invisible. The
+  n-dimensional `long_time_pdf` was already correct, normalizing each
+  coordinate's Gaussian separately. The new
+  `improved_long_time_pdf_z1_z2_normalizes_over_the_ordered_chamber` integrates
+  the density at two step sizes and both catches the old value and checks grid
+  convergence. The test uses the real top-two drift velocities rather than
+  arbitrary constants, because with smaller velocities the ζ distribution
+  straddles zero, the chamber cuts part of it off, and the integral legitimately
+  falls below 1 — a property of Eq. (157) as a localized-regime approximation,
+  not a normalization defect.
 - **Rustdoc intra-doc link warnings.** `cargo doc` emitted six warnings. Four
   were in `src/monitored_circuits.rs`: [`Self::renyi_entropy_weak_measurements`]
   was used from a free function where `Self` does not resolve; the index

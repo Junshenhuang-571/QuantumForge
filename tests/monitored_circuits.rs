@@ -650,6 +650,65 @@ fn improved_long_time_pdf_suppresses_coincident_coordinates() {
     assert_eq!(improved_long_time_pdf_z1_z2(0.5, 1.0, s, c1, c2), 0.0);
 }
 
+/// `improved_long_time_pdf_z1_z2` is a joint density, so it must integrate to 1
+/// over the ordered chamber z₁ ≥ z₂.
+///
+/// This is the test that catches a normalization error, and it did not exist.
+/// The function previously divided by `sqrt(4πs)` rather than `4πs`, so it
+/// over-counted by a factor of `sqrt(4πs)` — 5× at s = 2, 11× at s = 10. Every
+/// assertion in the test above is invariant under an overall scale factor
+/// (ordering, positivity, support), so the density was wrong for as long as it
+/// had been tested and nothing noticed. The same bug was invisible in the
+/// n-dimensional `long_time_pdf`, which normalizes each coordinate's own
+/// Gaussian separately and was already correct.
+///
+/// The velocities are the real ones, `asymptotic_drift_velocities(2)`, because
+/// Eq. (157) is an approximation to the leading pair and is only normalized when
+/// the pair is well separated: with smaller velocities the ζ distribution
+/// straddles zero, the chamber z₁ ≥ z₂ cuts off part of it, and the integral
+/// drops below 1 for that reason rather than a normalization one. That was
+/// checked — c = (4, 2) integrates to ≈ 0.58 — and it is why this test does not
+/// use arbitrary constants.
+///
+/// The integral is checked at two step sizes so a fortuitously-cancelled coarse
+/// grid cannot pass: the two values must agree with each other as well as with 1.
+#[test]
+fn improved_long_time_pdf_z1_z2_normalizes_over_the_ordered_chamber() {
+    let velocities = asymptotic_drift_velocities(2);
+    let (c1, c2) = (velocities[0], velocities[1]);
+
+    let integral = |s: f64, step: f64| -> f64 {
+        // Wide enough that the Gaussian tails are negligible: the standard
+        // deviation of each coordinate is sqrt(2s), so 8 of them plus a floor
+        // covers every s the check tries below.
+        let zmax = c1 * s + 8.0 * (2.0 * s).sqrt() + 2.0;
+        let mut acc = 0.0;
+        let mut z1 = -zmax;
+        while z1 < zmax {
+            let mut z2 = -zmax;
+            while z2 < z1 {
+                acc += improved_long_time_pdf_z1_z2(z1, z2, s, c1, c2) * step * step;
+                z2 += step;
+            }
+            z1 += step;
+        }
+        acc
+    };
+
+    for &s in &[0.2_f64, 0.4, 1.0, 2.0] {
+        let coarse = integral(s, 0.05);
+        let fine = integral(s, 0.025);
+        assert!(
+            (coarse - fine).abs() < 1e-6,
+            "s = {s}: coarse {coarse} and fine {fine} integrals disagree"
+        );
+        assert!(
+            (coarse - 1.0).abs() < 1e-3,
+            "s = {s}: integral is {coarse}, expected a normalized density"
+        );
+    }
+}
+
 #[test]
 fn langevin_trajectories_separate_and_agree_with_the_lyapunov_rates() {
     let params = MonitoredCircuitParams::new(2, 0.1, 0.1);
