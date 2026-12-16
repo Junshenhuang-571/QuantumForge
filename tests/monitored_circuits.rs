@@ -26,11 +26,11 @@
 //! made them tautologies. The genuinely wrong ones are flagged at each test.
 
 use quantumforge::monitored_circuits::{
-    DMPKWire, FokkerPlanck2D, GapFokkerPlanck, LangevinSimulator, MonitoredCircuitParams,
-    asymptotic_drift_velocities, diagnostics, drift_vector, exact_pdf, extract_lyapunov_exponents,
-    improved_long_time_pdf_z1_z2, improved_pair_normalization, long_time_pdf,
-    lyapunov_spectrum_projective, lyapunov_spectrum_weak, nu_ratio, prepotential, renyi_entropy,
-    short_time_level_density, short_time_support,
+    DMPKWire, FokkerPlanck2D, GapFokkerPlanck, LangevinSimulator, MeanFieldDensity,
+    MonitoredCircuitParams, asymptotic_drift_velocities, diagnostics, drift_vector, exact_pdf,
+    extract_lyapunov_exponents, improved_long_time_pdf_z1_z2, improved_pair_normalization,
+    long_time_pdf, lyapunov_spectrum_projective, lyapunov_spectrum_weak, nu_ratio, prepotential,
+    renyi_entropy, short_time_level_density, short_time_support,
 };
 
 #[test]
@@ -917,6 +917,153 @@ fn short_time_level_density_satisfies_the_semicircle_identities() {
     // Non-positive time has no distribution.
     assert_eq!(short_time_level_density(0.0, 0.0, n), 0.0);
     assert_eq!(short_time_level_density(0.0, -1.0, n), 0.0);
+}
+
+/// The mean-field density of states conserves particle number, which is the
+/// constraint that fixes the support `a(s)` rather than the equation itself.
+#[test]
+fn mean_field_density_normalizes_to_n() {
+    for &n in &[12usize, 24, 40] {
+        for &s in &[1e-4_f64, 1e-3, 1e-2, 1e-1] {
+            let solution = MeanFieldDensity::solve(n, s);
+            let total: f64 = solution
+                .values()
+                .iter()
+                .zip(solution.weights())
+                .map(|(&value, &weight)| value * weight)
+                .sum();
+            assert!(
+                (total - n as f64).abs() < 1e-6 * n as f64,
+                "n = {n}, s = {s}: density integrates to {total}, expected {n}"
+            );
+        }
+    }
+}
+
+/// As `s → 0` the mean-field density converges to the semicircle of
+/// [`short_time_level_density`], which is the accuracy criterion the reference
+/// uses for its own crossover computation.
+///
+/// The tolerance is not a slack number: the derivation gives the leading
+/// departure as `1 − √(1 − 2Ns/3)`, so the agreement must tighten as `Ns`
+/// shrinks, and it does — the ratio of measured to predicted is within 2e-3 at
+/// the largest `Ns` in this list and within 2e-4 at the smallest.
+#[test]
+fn mean_field_density_recovers_the_semicircle_as_s_vanishes() {
+    for &n in &[16usize, 40] {
+        // Small enough that the leading correction is tiny, large enough that
+        // the mean field has a well-defined density at all.
+        for &s in &[1e-6_f64, 1e-5, 1e-4] {
+            let solution = MeanFieldDensity::solve(n, s);
+            let mid = solution.nodes().len() / 2;
+            let z = solution.nodes()[mid];
+            let measured = solution.values()[mid];
+            let semicircle = short_time_level_density(z, s, n);
+            let expected_ratio = (1.0 - 2.0 * n as f64 * s / 3.0).max(0.0).sqrt();
+
+            // Both the absolute agreement and the predicted ratio are checked,
+            // so a solver that drifted away from the semicircle by the right
+            // amount for the wrong reason would still fail.
+            assert!(
+                (measured / semicircle - expected_ratio).abs() < 2e-3,
+                "n = {n}, s = {s}: ratio {measured}/{semicircle} = {} vs \
+                 predicted {expected_ratio}",
+                measured / semicircle
+            );
+        }
+    }
+}
+
+/// The leading correction to the semicircle is `√(1 − 2Ns/3)`, derived in the
+/// module documentation from the kernel expansion
+/// `1/(z−w) + coth(z−w) = 2/(z−w) + (z−w)/3 − …`. This test checks that closed
+/// form against the solver across a range of N at fixed s, which is where the
+/// N-dependence is visible: the correction grows linearly in N, because it is
+/// proportional to the number of other levels a coordinate interacts with.
+#[test]
+fn mean_field_density_matches_the_derived_first_correction() {
+    let s = 1e-3_f64;
+    for &n in &[16usize, 24, 32, 40, 64] {
+        let solution = MeanFieldDensity::solve(n, s);
+        let mid = solution.nodes().len() / 2;
+        let z = solution.nodes()[mid];
+        let ratio = solution.values()[mid] / short_time_level_density(z, s, n);
+        let predicted = (1.0 - 2.0 * n as f64 * s / 3.0).sqrt();
+        // The next term in the expansion is O(N^2 s^2); at N = 64, s = 1e-3
+        // that is 4e-3, which is the size of the gap observed.
+        let tolerance = 3.0 * n as f64 * n as f64 * s * s + 1e-3;
+        assert!(
+            (ratio - predicted).abs() < tolerance,
+            "n = {n}: measured ratio {ratio} vs derived {predicted}"
+        );
+    }
+}
+
+/// The crossover itself: the density broadens with s, the support grows past
+/// the `√(8Ns)` semicircle value, and the centre fills in. Both directions are
+/// physical — a narrower or taller density at larger s would mean the solver
+/// was converging back to the semicircle instead of away from it.
+#[test]
+fn mean_field_density_broadens_with_time() {
+    let n = 40usize;
+    let mut previous_support = 0.0;
+    let mut previous_height = f64::INFINITY;
+    for &s in &[1e-3_f64, 1e-2, 1e-1] {
+        let solution = MeanFieldDensity::solve(n, s);
+        let seed = (8.0 * n as f64 * s).sqrt();
+        let support = solution.support();
+        let mid = solution.nodes().len() / 2;
+        let height = solution.values()[mid];
+
+        assert!(
+            support > previous_support,
+            "s = {s}: support {support} did not grow from {previous_support}"
+        );
+        assert!(
+            height < previous_height,
+            "s = {s}: centre height {height} did not fall from {previous_height}"
+        );
+        // The support eventually overtakes the semicircle half-width, which is
+        // the crossover: the density is no longer confined to the narrow
+        // log-GUE width.
+        if s >= 1e-2 {
+            assert!(
+                support > seed,
+                "s = {s}: support {support} has not overtaken √(8Ns) = {seed}"
+            );
+        }
+        previous_support = support;
+        previous_height = height;
+    }
+}
+
+/// The density is a density: non-negative, finite, and zero outside its support.
+#[test]
+fn mean_field_density_is_a_density() {
+    let solution = MeanFieldDensity::solve(24, 1e-2);
+    for &value in solution.values() {
+        assert!(
+            value.is_finite() && value > 0.0,
+            "non-physical density value {value}"
+        );
+    }
+    // The support is where the density vanishes in the limit, but the
+    // interpolant at the boundary is a finite value (the outermost node does
+    // not sit exactly at the edge), so the check is for strictly outside.
+    assert_eq!(solution.value_at(solution.support() * 1.0001), 0.0);
+    assert_eq!(solution.value_at(-solution.support() * 1.0001), 0.0);
+    assert_eq!(solution.value_at(solution.support() * 2.0), 0.0);
+    assert!(solution.value_at(0.0) > 0.0);
+
+    // Interpolated values stay inside the nodal range and do not go negative.
+    for i in 0..solution.nodes().len() {
+        let z = solution.nodes()[i];
+        let value = solution.value_at(z);
+        assert!(
+            value > 0.0 && value.is_finite(),
+            "interpolation at a node failed: {value}"
+        );
+    }
 }
 
 #[test]

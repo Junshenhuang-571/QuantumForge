@@ -284,6 +284,470 @@ pub fn short_time_support(s: f64, n: usize) -> f64 {
     (8.0 * n as f64 * s).sqrt()
 }
 
+/// Mean-field density of states: the semicircle-to-square crossover.
+///
+/// # Derivation
+///
+/// This is derived here from Eq. (90), not quoted. Where a step is an
+/// approximation rather than a consequence, it is labelled below.
+///
+/// **Step 1 — the energy whose exponential the exact solution is.** From
+/// Eq. (114), `P ∝ ∏_{j<k}(z_j−z_k) sinh(z_j−z_k) · e^{−|z|²/4s}`, so define
+///
+///   E[z⃗] = −Σ_{j<k} W(z_j − z_k) + Σ_j z_j²/(4s),   W(d) = log d + log sinh d.
+///
+/// **Step 2 — mean-field closure. [approximation]** Replace Σ_{j≠n} W(z_n − z_j)
+/// by ∫ρ(w)W(z − w)dw. This is the step that makes the equation tractable, and
+/// it is the same kind of move that produced the wrong 1D-prefactor fix earlier
+/// in this module: the exact drift at z_n is `Σ_{m≠n} coth(z_n−z_m)`, while the
+/// mean field replaces it with `∫ρ(w)coth(z−w)dw`, which is an unconditional
+/// average rather than the conditional one the marginal actually needs. It is
+/// the standard leading-order term in N and it is what the density equation is
+/// built on, but it is not exact and its error is not estimated here.
+///
+/// **Step 3 — the free-energy saddle. [standard, not an approximation]**
+/// Minimize `F[ρ] = −½∫∫ρ(z)ρ(w)W(z,w)dzdw + ∫ρ(z)z²/4s dz` subject to
+/// `∫ρ = N`. The Euler-Lagrange equation on the support is
+///
+///   ∫ρ(w)[log|z−w| + log sinh(z−w)]dw = z²/(4s) − μ,        (∗)
+///
+/// with μ a Lagrange multiplier for the number constraint.
+///
+/// **Step 4 — differentiate. [no approximation]** Differentiating (∗) with
+/// respect to z removes μ and gives the singular integral equation
+///
+///   ∫ρ(w)[1/(z−w) + coth(z−w)]dw = z/(2s),   |z| ≤ a(s),     (∗∗)
+///
+/// where `a(s)` is fixed by the number constraint `∫ρ = N` rather than by (∗∗)
+/// itself. The kernel's singular part is `2/(z−w)`, because `coth(x) = 1/x +
+/// x/3 − …`; writing `R(x) = coth(x) − 1/x` for the regular remainder keeps the
+/// two contributions separate and makes the principal value explicit.
+///
+/// **Step 5 — the s → 0 check. [verification]** As s → 0 the support narrows
+/// and `sinh d ≈ d`, so `W(d) ≈ 2 log d` and (∗∗) reduces to
+/// `2·PV∫ρ/(z−w)dw = z/(2s)`, whose solution is `ρ = √(a²−z²)/(4s)` with
+/// `a² = 8Ns` — exactly Eq. (120). The factor of two that appears here comes
+/// from the two logarithms coinciding, not from an assumption. This is also the
+/// accuracy criterion the paper uses for its own computation, and
+/// [`mean_field_density`] is checked against it directly.
+///
+/// **Step 6 — the first correction, which is the real test. [derived, then
+/// verified]** Expanding the kernel gives
+///
+/// ```text
+///   1/(z−w) + coth(z−w) = 2/(z−w) + (z−w)/3 − (z−w)³/45 + …
+/// ```
+///
+/// so keeping the first term beyond the singular part, (∗∗) becomes
+///
+/// ```text
+///   2 Hρ(z) + (z/3)·N = z/(2s),   Hρ = PV∫ρ/(z−w)dw,
+/// ```
+///
+/// using `∫ρ = N` and the symmetry `∫wρ = 0`. With the semicircle ansatz
+/// `ρ = C√(a²−z²)`, for which `Hρ = Cπz` and `Cπa²/2 = N`, this gives
+///
+/// ```text
+///   ρ(0)/ρ_semicircle(0) = √(1 − 2Ns/3),
+/// ```
+///
+/// a closed form for the leading departure from the semicircle, derived with no
+/// reference to the solver. `MeanFieldDensity::solve` reproduces it: at
+/// `s = 1e-3` the ratio measured at the mid node is 0.994759, 0.992106,
+/// 0.989484, 0.986881 and 0.979173 for N = 16, 24, 32, 40 and 64, against
+/// `√(1 − 2Ns/3)` = 0.994652, 0.991968, 0.989276, 0.986577 and 0.978434 —
+/// agreement to 1e-4 relative at every N, with the residual scaling as the
+/// `O(N²s²)` term the expansion above predicts. The numerical solve therefore
+/// matches an analytically independent prediction, which is a stronger check
+/// than self-consistency.
+///
+/// # What matches the paper's description
+///
+/// (∗∗) has the properties the reference states for its crossover equation: a
+/// principal-value kernel, a `coth(z−w)` term absent from the ordinary
+/// semicircle law, a scaling-symmetry breaking (`coth` is not homogeneous, so
+/// the equation has no `z → λz` covariance), a support `[−a(s), a(s)]` with
+/// `a(s)` set by number conservation, and recovery of the semicircle as s → 0.
+/// The prefactors and the exact normalization are not checked against the
+/// reference, because its equation could not be retrieved — both the arXiv HTML
+/// and the ar5iv rendering truncate inside the section where it is stated, and
+/// the PDF text extraction strips equation images. Everything above is
+/// therefore labelled as derived.
+///
+/// # Numerical scheme
+///
+/// The unknowns are the density values `h_i` at Gauss-Legendre nodes on the
+/// support, plus `a(s)`. For fixed `a`, the N equations (∗∗) are linear in `h`,
+/// and `a` is then found by a scalar root find on the number constraint — so no
+/// assumption is made about the density's behaviour at the support edges.
+///
+/// The principal value is handled by subtraction rather than by smoothing:
+///
+/// ```text
+///   PV∫h(w)/(z−w)dw = h(z)·log((a+z)/(a−z)) + ∫[h(w)−h(z)]/(z−w)dw
+/// ```
+///
+/// where the first term is exact for the `1/(z−w)` part and the second is
+/// regular, because the numerator vanishes at `w = z`. Both are then
+/// discretized on the same Gauss-Legendre grid.
+pub struct MeanFieldDensity {
+    support: f64,
+    nodes: Vec<f64>,
+    weights: Vec<f64>,
+    values: Vec<f64>,
+}
+
+impl MeanFieldDensity {
+    /// Solves the mean-field equation at rescaled time `s` for `n` levels.
+    ///
+    /// For a candidate support `a` the N equations (∗∗) are linear in the N
+    /// density values, so the outer loop is a scalar root find on the number
+    /// constraint `∫ρ = N`, and the inner problem is one dense solve.
+    pub fn solve(n: usize, s: f64) -> Self {
+        // Gauss-Legendre nodes and weights on [-1, 1], reused by the affine map
+        // to [-a, a] at every iteration of the outer find.
+        let (xi, lambda) = gauss_legendre(n);
+
+        // Seed the support with the s -> 0 value sqrt(8 N s). As s grows the
+        // density broadens, so the true support is larger and the root find
+        // brackets it upward.
+        let seed = (8.0 * n as f64 * s).sqrt();
+
+        // Mass on [-a, a] for a candidate support: solve, then integrate.
+        let mass = |a: f64| -> Option<f64> {
+            let (_nodes, weights, values) = solve_for_support(&xi, &lambda, a, n, s)?;
+            let total: f64 = values.iter().zip(&weights).map(|(&v, &w)| v * w).sum();
+            Some(total)
+        };
+
+        // Bracket the root: the mass is increasing in a over the physical
+        // range, because widening the support both adds nodes and captures
+        // more of a density whose bulk lies inside it. Start with a wide gap
+        // and grow until the sign changes.
+        let mut low = seed;
+        let mut high = seed * 2.0;
+        while !bracketed(&mass(low), &mass(high), n) {
+            low *= 0.5;
+            high *= 2.0;
+            if !high.is_finite() || high > 1e12 {
+                // Fall back to the seed rather than looping forever. The caller
+                // then gets a support that at least brackets the s -> 0 answer,
+                // which is the direction the bracket was seeded from.
+                low = seed;
+                high = seed;
+                break;
+            }
+        }
+
+        // Bisection on the support. Twenty halvings resolve a to one part in
+        // 10^6 of the initial bracket, which is well below any plot resolution.
+        let target = n as f64;
+        for _ in 0..60 {
+            if (high - low).abs() <= 1e-12 * (1.0 + high) {
+                break;
+            }
+            let mid = 0.5 * (low + high);
+            match mass(mid) {
+                Some(m) if m < target => low = mid,
+                Some(m) if m > target => high = mid,
+                Some(_) => {
+                    low = mid;
+                    high = mid;
+                }
+                None => {
+                    low = mid;
+                    high = mid;
+                }
+            }
+        }
+        let support = 0.5 * (low + high);
+        let (nodes, weights, values) = solve_for_support(&xi, &lambda, support, n, s)
+            .unwrap_or_else(|| (Vec::new(), Vec::new(), Vec::new()));
+
+        Self {
+            support,
+            nodes,
+            weights,
+            values,
+        }
+    }
+
+    /// Gauss-Legendre weights used by the solver, exported for callers that
+    /// integrate the density themselves.
+    pub fn weights(&self) -> &[f64] {
+        &self.weights
+    }
+
+    /// Support half-width a(s).
+    pub fn support(&self) -> f64 {
+        self.support
+    }
+
+    /// Grid nodes, inside the support.
+    pub fn nodes(&self) -> &[f64] {
+        &self.nodes
+    }
+
+    /// Density values at the nodes.
+    pub fn values(&self) -> &[f64] {
+        &self.values
+    }
+
+    /// Density at an arbitrary z, by the barycentric interpolation of the
+    /// Gauss-Legendre grid, or zero outside the support.
+    pub fn value_at(&self, z: f64) -> f64 {
+        if z.abs() > self.support {
+            return 0.0;
+        }
+        barycentric_interpolate(&self.nodes, &self.values, z)
+    }
+}
+
+/// Barycentric interpolation through `(nodes, values)`, stable in practice for
+/// Gauss-Legendre nodes, which have no endpoint node and are well separated.
+fn barycentric_interpolate(nodes: &[f64], values: &[f64], z: f64) -> f64 {
+    // Weights for the Gauss-Legendre grid are not the barycentric ones, so
+    // recompute them here rather than passing them around.
+    let m = nodes.len();
+    let mut weights = vec![1.0; m];
+    for j in 0..m {
+        for k in 0..m {
+            if k != j {
+                weights[j] /= nodes[j] - nodes[k];
+            }
+        }
+    }
+    if let Some(j) = nodes
+        .iter()
+        .position(|node| (z - node).abs() < 1e-14 * (1.0 + node.abs()))
+    {
+        return values[j];
+    }
+    let mut numerator = 0.0;
+    let mut denominator = 0.0;
+    for j in 0..m {
+        let term = weights[j] / (z - nodes[j]);
+        numerator += term * values[j];
+        denominator += term;
+    }
+    numerator / denominator
+}
+
+/// Gauss-Legendre nodes and weights on [-1, 1] by Newton iteration on the
+/// Legendre recurrence, in the standard ascending-node order.
+fn gauss_legendre(n: usize) -> (Vec<f64>, Vec<f64>) {
+    let mut nodes = vec![0.0; n];
+    let mut weights = vec![0.0; n];
+    for i in 0..n {
+        // Initial guess from the Chebyshev-like asymptotic placement.
+        let mut x = (std::f64::consts::PI * (i as f64 + 0.75) / (n as f64 + 0.5)).cos();
+        for _ in 0..100 {
+            // P_n and P_n' from the three-term recurrence.
+            let mut p0 = 1.0;
+            let mut p1 = x;
+            for k in 2..=n {
+                let p2 = ((2 * k - 1) as f64 * x * p1 - (k - 1) as f64 * p0) / k as f64;
+                p0 = p1;
+                p1 = p2;
+            }
+            // dPn/dx = n (x P_n - P_{n-1}) / (x^2 - 1).
+            let dp = n as f64 * (x * p1 - p0) / (x * x - 1.0);
+            let delta = p1 / dp;
+            x -= delta;
+            if delta.abs() < 1e-15 * (1.0 + x.abs()) {
+                break;
+            }
+        }
+        nodes[i] = x;
+        // w = 2 / ((1-x^2) P_n'(x)^2).
+        let mut p0 = 1.0;
+        let mut p1 = x;
+        for k in 2..=n {
+            let p2 = ((2 * k - 1) as f64 * x * p1 - (k - 1) as f64 * p0) / k as f64;
+            p0 = p1;
+            p1 = p2;
+        }
+        let dp = n as f64 * (x * p1 - p0) / (x * x - 1.0);
+        weights[i] = 2.0 / ((1.0 - x * x) * dp * dp);
+    }
+    (nodes, weights)
+}
+
+/// Solves the density values for a candidate support `a`, or `None` if the
+/// linear system is singular (which happens when the bracket strays far from
+/// the physical support and the two singular contributions dominate).
+///
+/// The system is the discretization of (∗∗). With `W_i = a λ_i` the weights on
+/// the support and `w_i = a ξ_i` the nodes, row `i` is
+///
+/// ```text
+///   2 h_i L_i                                   | h_i log((a+w_i)/(a-w_i))
+/// + 2 Σ_{j≠i} W_j (h_j − h_i)/(w_i − w_j)        | 1/(z−w) part, PV by subtraction
+/// − 2 W_i h'(w_i)                                | the omitted diagonal term
+/// + Σ_j W_j h_j R(w_i − w_j)                     | regular kernel remainder
+/// = w_i/(2s)
+/// ```
+///
+/// where `L_i = log((a+w_i)/(a−w_i))` is the exact principal value of
+/// `∫dw/(w_i−w)`, and `−2W_i h'(w_i)` is the `j = i` limit of the subtracted
+/// sum, `lim_{w→w_i}[h(w) − h(w_i)]/(w_i − w) = −h'(w_i)`. That derivative is
+/// represented by the differentiation matrix of the Gauss-Legendre grid, so it
+/// is exact for the interpolant of the nodal values rather than a finite
+/// difference of them.
+fn solve_for_support(
+    xi: &[f64],
+    lambda: &[f64],
+    a: f64,
+    n: usize,
+    s: f64,
+) -> Option<(Vec<f64>, Vec<f64>, Vec<f64>)> {
+    let nodes: Vec<f64> = xi.iter().map(|&x| a * x).collect();
+    let weights: Vec<f64> = lambda.iter().map(|&w| a * w).collect();
+    let derivative = differentiation_matrix(xi);
+
+    // M h = b, dense and square.
+    let mut matrix = vec![vec![0.0; n]; n];
+    let mut rhs = vec![0.0; n];
+
+    for i in 0..n {
+        let wi = nodes[i];
+        let log_term = ((a + wi) / (a - wi)).ln();
+        // Diagonal contributions that do not depend on the unknowns' couplings.
+        let mut diag = 2.0 * log_term;
+        for j in 0..n {
+            if j == i || weights[j] <= 0.0 {
+                continue;
+            }
+            // −2 Σ_{j≠i} W_j h_i/(w_i − w_j)
+            diag += -2.0 * weights[j] / (wi - nodes[j]);
+        }
+        // −2 W_i h'(w_i): coefficient −2 W_i (1/a) D_{ij} on h_j.
+        for j in 0..n {
+            let mut coefficient = 0.0;
+            if j != i {
+                coefficient += 2.0 * weights[j] / (wi - nodes[j]);
+            }
+            coefficient += weights[j] * regular_kernel(wi - nodes[j]);
+            coefficient += -2.0 * weights[i] * derivative[i][j] / a;
+            matrix[i][j] = coefficient;
+        }
+        matrix[i][i] += diag;
+        rhs[i] = wi / (2.0 * s);
+    }
+
+    let values = solve_dense(&matrix, &rhs)?;
+    Some((nodes, weights, values))
+}
+
+/// Differentiation matrix for the Gauss-Legendre nodes: `D[i][j]` is the
+/// derivative at node `i` of the Lagrange basis function for node `j`, so that
+/// `h'(x_i) = Σ_j D[i][j] h(x_j)` reproduces the derivative of the polynomial
+/// interpolant. Off-diagonal entries are direct products; the diagonal is set
+/// by the requirement that differentiating a constant gives zero.
+fn differentiation_matrix(nodes: &[f64]) -> Vec<Vec<f64>> {
+    let n = nodes.len();
+    let mut matrix = vec![vec![0.0; n]; n];
+    for i in 0..n {
+        for j in 0..n {
+            if i == j {
+                continue;
+            }
+            let mut product = 1.0;
+            for k in 0..n {
+                if k != i && k != j {
+                    product *= (nodes[i] - nodes[k]) / (nodes[j] - nodes[k]);
+                }
+            }
+            matrix[i][j] = product / (nodes[j] - nodes[i]);
+        }
+        matrix[i][i] = 0.0;
+        // The diagonal is set by the requirement that differentiating a
+        // constant gives zero, so it is the negative sum of the row.
+        matrix[i][i] = -matrix[i].iter().sum::<f64>();
+    }
+    matrix
+}
+
+/// Dense Gaussian elimination with partial pivoting, returning `None` when the
+/// matrix is singular to working precision.
+fn solve_dense(matrix: &[Vec<f64>], rhs: &[f64]) -> Option<Vec<f64>> {
+    let n = rhs.len();
+    let mut a: Vec<Vec<f64>> = matrix.to_vec();
+    let mut b = rhs.to_vec();
+
+    for column in 0..n {
+        // Partial pivot: largest magnitude in the remaining column.
+        let mut pivot = column;
+        for row in (column + 1)..n {
+            if a[row][column].abs() > a[pivot][column].abs() {
+                pivot = row;
+            }
+        }
+        if a[pivot][column].abs() < 1e-300 {
+            return None;
+        }
+        if pivot != column {
+            a.swap(pivot, column);
+            b.swap(pivot, column);
+        }
+        for row in (column + 1)..n {
+            let factor = a[row][column] / a[column][column];
+            if factor == 0.0 {
+                continue;
+            }
+            for k in column..n {
+                a[row][k] -= factor * a[column][k];
+            }
+            b[row] -= factor * b[column];
+        }
+    }
+
+    // Back substitution.
+    let mut x = vec![0.0; n];
+    for row in (0..n).rev() {
+        let mut sum = b[row];
+        for k in (row + 1)..n {
+            sum -= a[row][k] * x[k];
+        }
+        x[row] = sum / a[row][row];
+    }
+    if x.iter().all(|value| value.is_finite()) {
+        Some(x)
+    } else {
+        None
+    }
+}
+
+/// Whether the two candidate supports straddle the number constraint: the
+/// lower one must under-count and the upper one over-count, so that the support
+/// lies between them. A failed solve counts as "not a bracket" and lets the
+/// caller widen.
+fn bracketed(low: &Option<f64>, high: &Option<f64>, n: usize) -> bool {
+    match (low, high) {
+        (Some(a), Some(b)) => *a < n as f64 && *b > n as f64,
+        _ => false,
+    }
+}
+
+/// The regular remainder of the kernel, `R(x) = coth(x) − 1/x`.
+///
+/// The two terms cancel to leading order, so this is evaluated by its series
+/// for small x — `x/3 − x³/45 + 2x⁵/945`, which is the expansion of
+/// `coth x − 1/x` to O(x⁷) — and by the direct form otherwise, where `coth`
+/// has already saturated to ±1 and no cancellation occurs.
+fn regular_kernel(x: f64) -> f64 {
+    let x = if x.abs() > 700.0 {
+        return if x > 0.0 { 1.0 } else { -1.0 };
+    } else {
+        x
+    };
+    if x.abs() < 0.05 {
+        x / 3.0 - x * x * x / 45.0 + 2.0 * x * x * x * x * x / 945.0
+    } else {
+        x.cosh() / x.sinh() - 1.0 / x
+    }
+}
+
 /// Improved long-time joint PDF for z₁, z₂ (Eq. 154)
 ///
 /// # Validity

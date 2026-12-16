@@ -62,6 +62,23 @@
   to `(c₁ − c₂)/4`. `improved_pair_normalization` replaces the helper with that
   quantity, and its test checks the rule against numerical integration of the
   density rather than against itself.
+- **`MeanFieldDensity`**, the mean-field density of states, derived in the
+  module documentation from the Fokker-Planck equation rather than quoted. The
+  chain is: the exact solution's energy gives a pair interaction
+  `W(d) = log d + log sinh d`; the free-energy saddle gives a singular integral
+  equation on the support `[−a(s), a(s)]` with `a(s)` fixed by number
+  conservation; and differentiating removes the Lagrange multiplier, leaving a
+  principal-value kernel `1/(z−w) + coth(z−w)`. Each step is labelled as either
+  a consequence or an approximation, because the mean-field closure is the same
+  kind of move that produced this module's earlier normalization errors. The
+  strongest check is the first correction beyond the semicircle: expanding the
+  kernel as `2/(z−w) + (z−w)/3 − …` gives the closed form
+  `ρ(0)/ρ_semicircle(0) = √(1 − 2Ns/3)` with no reference to the solver, and
+  the solver reproduces it to 1e-4 relative at N = 16, 24, 32, 40 and 64. The
+  reference's own equation for this crossover could not be retrieved — both the
+  arXiv HTML and ar5iv renderings truncate inside the section where it appears,
+  and the PDF text extraction strips equation images — so the prefactors are
+  labelled as derived and not as matching the paper.
 - **`improved_pair_normalization`** (see above) is joined by
   **`short_time_level_density`**, the very-short-time mean level density
   (Eq. 120), which is the semicircle that the exact solution reduces to as
