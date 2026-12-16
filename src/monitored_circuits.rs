@@ -247,6 +247,43 @@ pub fn long_time_pdf(z: &[f64], s: f64, c: &[f64]) -> f64 {
     prob
 }
 
+/// Very-short-time mean level density, Eq. (120).
+///
+/// This is the semicircle limit of the exact solution, and it is the paper's own
+/// accuracy criterion for the semicircle-to-square crossover: its numerical
+/// scheme for Eq. (130) is validated by recovering exactly this shape as s → 0.
+/// In the module's variables `Γt = 8s`, so
+///
+///   ρ̄(z, s) = √(8Ns − z²)/(4πs),  |z| ≤ √(8Ns),  zero outside.
+///
+/// The prefactor is `2/(πΓt)`, which is the only reading that normalizes: it
+/// integrates to N over the support, whereas `(2/π)/√Γt` integrates to
+/// `N√Γt`. The two are distinguishable numerically, so the normalization test
+/// below is a check on the reading of the printed formula and not only on the
+/// implementation.
+///
+/// Validity requires the separations to be small compared with the
+/// level-repulsion length, i.e. `NΓt ≪ 1`, because sinh(zⱼ − zₖ) must still
+/// look like `zⱼ − zₖ`.
+pub fn short_time_level_density(z: f64, s: f64, n: usize) -> f64 {
+    if s <= 0.0 {
+        return 0.0;
+    }
+    let n = n as f64;
+    // Γt = 8s, so the support half-width is sqrt(8 N s).
+    let half_width = (8.0 * n * s).sqrt();
+    if z.abs() > half_width {
+        return 0.0;
+    }
+    // 2/(pi*Gamma t) = 2/(pi*8s) = 1/(4 pi s).
+    (8.0 * n * s - z * z).sqrt() / (4.0 * PI * s)
+}
+
+/// Support half-width √(8Ns) of [`short_time_level_density`].
+pub fn short_time_support(s: f64, n: usize) -> f64 {
+    (8.0 * n as f64 * s).sqrt()
+}
+
 /// Improved long-time joint PDF for z₁, z₂ (Eq. 154)
 ///
 /// # Validity

@@ -62,6 +62,20 @@
   to `(c₁ − c₂)/4`. `improved_pair_normalization` replaces the helper with that
   quantity, and its test checks the rule against numerical integration of the
   density rather than against itself.
+- **`improved_pair_normalization`** (see above) is joined by
+  **`short_time_level_density`**, the very-short-time mean level density
+  (Eq. 120), which is the semicircle that the exact solution reduces to as
+  s → 0 and the accuracy criterion the paper uses for its own crossover
+  computation. In the module's variables `Γt = 8s`, so the density is
+  `√(8Ns − z²)/(4πs)` on `|z| ≤ √(8Ns)`. The prefactor is `2/(πΓt)`, which is
+  the only reading that normalizes to N over the support — the alternative
+  reading `2/(π√Γt)` integrates to `N√Γt`, and the two are distinguishable
+  numerically, so the normalization test also pins the reading of the printed
+  formula. Its test checks normalization, support, symmetry and monotonicity.
+  It deliberately does not compare point by point against `exact_pdf`'s
+  marginal, which needs an (N−1)-dimensional integral — 12⁷ ≈ 3.6 × 10⁸
+  evaluations per point at N = 8 — and the test says so rather than asserting
+  something it did not measure.
 - **Rustdoc intra-doc link warnings.** `cargo doc` emitted six warnings. Four
   were in `src/monitored_circuits.rs`: [`Self::renyi_entropy_weak_measurements`]
   was used from a free function where `Self` does not resolve; the index

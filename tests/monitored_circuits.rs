@@ -30,6 +30,7 @@ use quantumforge::monitored_circuits::{
     asymptotic_drift_velocities, diagnostics, drift_vector, exact_pdf, extract_lyapunov_exponents,
     improved_long_time_pdf_z1_z2, improved_pair_normalization, long_time_pdf,
     lyapunov_spectrum_projective, lyapunov_spectrum_weak, nu_ratio, prepotential, renyi_entropy,
+    short_time_level_density, short_time_support,
 };
 
 #[test]
@@ -836,6 +837,86 @@ fn gap_fokker_planck_agrees_with_the_two_coordinate_reduction() {
              from the 2-coordinate reduction"
         );
     }
+}
+
+/// [`short_time_level_density`] (Eq. 120) is the semicircle that the exact
+/// solution reduces to as s → 0. The paper validates its own crossover
+/// computation by recovering exactly this shape, so this test pins the same
+/// properties the accuracy criterion uses: normalization to N, support, and the
+/// scaling of the half-width.
+///
+/// What this test deliberately does **not** do is compare the semicircle point
+/// by point against `exact_pdf`'s marginal. Doing that requires integrating an
+/// (N−1)-dimensional density over the ordered chamber at each z, which at
+/// N = 8 and a Gauss-Legendre grid of even 12 nodes is 12⁷ ≈ 3.6 × 10⁸
+/// evaluations per point. The relation between the two is stated in the paper
+/// (Eq. 119 reduces Eq. 114 to GUE, and Eq. 120 is GUE's semicircle) rather than
+/// re-derived numerically here, and this test does not claim to have verified
+/// it. Recording the reason is better than an assertion that would be either too
+/// weak to matter or too slow to run.
+#[test]
+fn short_time_level_density_satisfies_the_semicircle_identities() {
+    let n = 64usize;
+
+    // Normalization: the density integrates to N over its support. This is also
+    // what pins the prefactor: 2/(π·Γt) integrates to N, while 2/(π√Γt)
+    // integrates to N√Γt, so the test distinguishes the two readings.
+    for &s in &[1e-4_f64, 1e-3, 5e-3] {
+        let half = short_time_support(s, n);
+        let mut total = 0.0;
+        let steps = 2000usize;
+        let h = 2.0 * half / steps as f64;
+        for i in 0..steps {
+            let z = -half + (i as f64 + 0.5) * h;
+            total += short_time_level_density(z, s, n) * h;
+        }
+        assert!(
+            (total - n as f64).abs() < 1e-3 * n as f64,
+            "s = {s}: density integrates to {total}, expected {n}"
+        );
+    }
+
+    // Support: zero at and beyond √(8Ns), nonzero just inside.
+    let s = 1e-3;
+    let half = short_time_support(s, n);
+    assert_eq!(short_time_level_density(half, s, n), 0.0);
+    assert_eq!(short_time_level_density(-half, s, n), 0.0);
+    assert_eq!(short_time_level_density(half * (1.0 + 1e-9), s, n), 0.0);
+    assert!(short_time_level_density(half * 0.999, s, n) > 0.0);
+
+    // The semicircle is symmetric about z = 0 and decreasing in |z|.
+    for &z in &[-0.9_f64, -0.5, -0.25, -0.1, 0.0, 0.1, 0.25, 0.5, 0.9] {
+        let density = short_time_level_density(z * half, s, n);
+        assert!(
+            density.is_finite() && density > 0.0,
+            "density at z = {z}·half is {density}"
+        );
+        // Symmetry: ρ(z) = ρ(−z).
+        let mirrored = short_time_level_density(-z * half, s, n);
+        assert!(
+            (density - mirrored).abs() < 1e-12 * density,
+            "not symmetric at z = {z}"
+        );
+    }
+    let mut previous = f64::INFINITY;
+    for &fraction in &[0.0_f64, 0.1, 0.25, 0.5, 0.9, 0.999] {
+        let density = short_time_level_density(fraction * half, s, n);
+        assert!(
+            density < previous,
+            "density at |z| = {fraction}·half is not decreasing"
+        );
+        previous = density;
+    }
+
+    // Scaling: ρ̄(z/√(8Ns), s, N)/... the height at the centre scales as
+    // N/√(8Ns)... check the closed form directly instead of a ratio.
+    let height = short_time_level_density(0.0, s, n);
+    let expected_height = (8.0 * n as f64 * s).sqrt() / (4.0 * std::f64::consts::PI * s);
+    assert!((height - expected_height).abs() < 1e-12 * height);
+
+    // Non-positive time has no distribution.
+    assert_eq!(short_time_level_density(0.0, 0.0, n), 0.0);
+    assert_eq!(short_time_level_density(0.0, -1.0, n), 0.0);
 }
 
 #[test]
