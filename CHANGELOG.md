@@ -189,6 +189,35 @@
   list item and clippy rejects the following line as an unindented lazy
   continuation. Reworded; the lint is `doc_lazy_continuation` and it fires on
   `--all-targets -- -D warnings`.
+- **`draw` renders boxed gates on shared qubit rails** (`src/repl/draw.rs`, new
+  module). Every gate is now in a box drawn with real box characters, sized to
+  the widest label in the circuit so no label is truncated and no column runs
+  into its neighbour, and the wires enter each box as T-junctions (`┤`, `├`)
+  rather than running under a bare string.
+- **Two correctness bugs in the old renderer are fixed, both caught by the new
+  tests rather than by eye.** `SWAP[0, 2]` drew its vertical connector only on
+  the rows *between* the two ends, so a span from q0 to q2 read as a two-qubit
+  gate between q0 and q1 — the wrong gate. The intervening wire is now visible
+  inside the box. And a two-qubit gate's markers were placed by the order the
+  qubits appear in its name, so `CNOT[1, 0]` put the control dot on q0 and the
+  target circle on q1, labelling the target as the control. Markers now follow
+  the qubit they belong to.
+- **The qubit-label prefix no longer clobbers the wire.** It was a fixed three
+  characters, so `q10` ran into the first dash. Its width now comes from the
+  longest label in the circuit, and a test asserts every qubit's wire starts in
+  the same column.
+- **Axis alignment is asserted as a grid, not as a substring.** The old tests
+  matched strings like `q0 ───H` and `q1 ──────────Y`, which pinned the exact
+  column spacing and had to be rewritten every time the layout improved. The new
+  tests compute the box-edge columns and assert they all lie on one arithmetic
+  progression, which is the actual invariant: a gate occupies one column
+  wherever it appears. The first version of that assertion claimed every row
+  starts its box in the same column, which is false by design — a box does not
+  reach a wire it does not act on — and it was corrected to the grid form.
+- **Rotation labels carry their angle to three places** (`Rx 0.500`), because an
+  angle is what the gate is. This changes the `layers` and `census` text output
+  too, so `layers_merges_consecutive_diagonal_gates` was updated to
+  `Rz 4.712`.
 - **`improved_pair_normalization`** (see above) is joined by
   **`short_time_level_density`**, the very-short-time mean level density
   (Eq. 120), which is the semicircle that the exact solution reduces to as

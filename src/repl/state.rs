@@ -12,6 +12,7 @@ use crate::qaoa_transfer::{
 use crate::qec::{
     QecCode, encode_repetition_bitflip, repetition_code_bitflip, repetition_code_phaseflip,
 };
+pub use crate::repl::draw::{channel_label, gate_label};
 use crate::tensor_network::{DMRG, MPS, TEBD};
 use crate::{
     CircuitOp, Complex64, DensityMatrix, Gate, ParameterizedCircuit, QmlTrainingConfig,
@@ -608,64 +609,21 @@ impl Session {
         println!("bloch q{q}: <X>={x:+.4} <Y>={y:+.4} <Z>={z:+.4}");
     }
 
-    /// ASCII circuit diagram: one row per qubit wire, one column per time step.
-    /// Two-qubit gates draw a vertical `│` connector across the wires they span.
+    /// `draw` — ASCII circuit diagram: boxed gates on shared qubit rails.
+    ///
+    /// The layout is `crate::repl::draw::render`, which puts every gate in a box
+    /// sized to the widest label in the circuit, and gives each qubit a wire rail
+    /// plus the rails around it so a two-qubit gate can span any pair of wires
+    /// without touching the wires in between. See that module for the layout.
     fn cmd_draw(&self) {
         let circuit = match parse_circuit(&self.full_circuit_source()) {
             Ok(c) => c,
             Err(e) => return eprintln!("circuit parse error: {e}"),
         };
-        let ops = circuit.operations();
-        if ops.is_empty() {
-            println!("(empty circuit)");
-            return;
-        }
-        // Fixed-width columns; gate labels sit in their CELL, the wire stays
-        // continuous (dashes) everywhere else. Markers at the cell midpoint so
-        // vertical connectors line up under them.
-        let mid = CELL / 2;
-        let width = PREFIX + ops.len() * CELL;
-        let mut rows: Vec<String> = (0..self.qubits)
-            .map(|q| {
-                let mut r = format!("q{q} ");
-                r.push_str(&"─".repeat(width - PREFIX));
-                r
-            })
-            .collect();
-        for (col, op) in ops.iter().enumerate() {
-            let x = PREFIX + col * CELL + mid;
-            match op {
-                CircuitOp::SingleQubit { gate, target } => {
-                    label(&mut rows[*target], col, &gate_label(gate));
-                }
-                CircuitOp::Channel { channel, target } => {
-                    label(&mut rows[*target], col, &channel_label(channel));
-                }
-                CircuitOp::Cnot { control, target } => {
-                    connect(&mut rows, *control, *target, x);
-                    put_at(&mut rows[*control], x, "•");
-                    put_at(&mut rows[*target], x, "⊕");
-                }
-                CircuitOp::Cz { first, second } => {
-                    connect(&mut rows, *first, *second, x);
-                    put_at(&mut rows[*first], x, "•");
-                    put_at(&mut rows[*second], x, "•");
-                }
-                CircuitOp::Swap { first, second } => {
-                    connect(&mut rows, *first, *second, x);
-                    put_at(&mut rows[*first], x, "x");
-                    put_at(&mut rows[*second], x, "x");
-                }
-                CircuitOp::Measure { target, .. } => {
-                    put_at(&mut rows[*target], x, "M");
-                }
-                CircuitOp::ConditionalSingleQubit { gate, target, .. } => {
-                    label(&mut rows[*target], col, &gate_label(gate));
-                }
-            }
-        }
-        println!("{}", rows.join("\n"));
-        println!("legend: ─ wire  • control  ⊕ target(X)  │ span  x swap  M measure");
+        println!(
+            "{}",
+            crate::repl::draw::render(self.qubits, circuit.operations())
+        );
     }
 
     /// `layers` — greedy gate scheduling: pack each op into the earliest layer
@@ -3568,76 +3526,6 @@ fn collect_pauli_terms(
             Ok(vec![(*c, identity)])
         }
         _ => Err("unsupported pauli term; use I, X, Y, Z, numeric coeffs, + and *".to_owned()),
-    }
-}
-
-/// Fixed-width layout: every gate column is CELL chars wide, offset by the
-/// `qN ` wire-label prefix so the qubit label is never overwritten.
-const CELL: usize = 7;
-/// Char width of the `qN ` wire label (e.g. `q0 `, `q10 `); rows start here.
-const PREFIX: usize = 3;
-
-/// Write a single-char `marker` at exact char index `x`, extending with spaces
-/// if the row is too short. Used for gate markers + vertical connectors.
-fn put_at(row: &mut String, x: usize, marker: &str) {
-    let chars: Vec<char> = row.chars().collect();
-    let mut out: String = chars[..x.min(chars.len())].iter().collect();
-    while out.chars().count() < x {
-        out.push(' ');
-    }
-    out.push_str(marker);
-    if chars.len() > x + marker.chars().count() {
-        out.extend(&chars[x + marker.chars().count()..]);
-    }
-    *row = out;
-}
-
-/// Center a gate `label` within its CELL-width column (offset past the `qN `
-/// prefix), overwriting the wire dashes there. Labels longer than CELL are
-/// truncated so the wire keeps its column rhythm.
-fn label(row: &mut String, col: usize, text: &str) {
-    let text: String = text.chars().take(CELL).collect();
-    let pad = (CELL - text.chars().count()) / 2;
-    let x = PREFIX + col * CELL + pad;
-    put_at(row, x, &text);
-}
-
-/// Draw a vertical `│` at char index `x` on every wire strictly between qubits
-/// `a` and `b` (exclusive), visually linking a two-qubit gate's control to its
-/// target across the wires it spans.
-fn connect(rows: &mut [String], a: usize, b: usize, x: usize) {
-    let (lo, hi) = if a < b { (a, b) } else { (b, a) };
-    for row in rows.iter_mut().skip(lo + 1).take(hi.saturating_sub(lo + 1)) {
-        put_at(row, x, "│");
-    }
-}
-
-fn gate_label(gate: &Gate) -> String {
-    match gate {
-        Gate::I => "I".to_owned(),
-        Gate::X => "X".to_owned(),
-        Gate::Y => "Y".to_owned(),
-        Gate::Z => "Z".to_owned(),
-        Gate::H => "H".to_owned(),
-        Gate::S => "S".to_owned(),
-        Gate::Sdg => "S†".to_owned(),
-        Gate::T => "T".to_owned(),
-        Gate::Tdg => "T†".to_owned(),
-        Gate::Rx(t) => format!("Rx{t:.2}"),
-        Gate::Ry(t) => format!("Ry{t:.2}"),
-        Gate::Rz(t) => format!("Rz{t:.2}"),
-    }
-}
-
-fn channel_label(channel: &crate::NoiseChannel) -> String {
-    match channel {
-        crate::NoiseChannel::Depolarizing { probability } => format!("Dep{probability:.2}"),
-        crate::NoiseChannel::AmplitudeDamping { gamma } => format!("AD{gamma:.2}"),
-        crate::NoiseChannel::PhaseDamping { gamma } => format!("PD{gamma:.2}"),
-        crate::NoiseChannel::ThermalDamping {
-            gamma_down,
-            beta_delta,
-        } => format!("TD{gamma_down:.2}@{beta_delta:.2}"),
     }
 }
 

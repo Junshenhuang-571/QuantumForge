@@ -37,7 +37,9 @@ CIRCUIT
                               IfBit[0,1,X,1] AmplitudeDamping[0,0.2] PhaseDamping[0,0.1]
                               Depolarizing[0,0.1]
   circuit                     print the current circuit source
-  draw                        ASCII circuit diagram (qubit wires + gates)
+  draw                        ASCII circuit diagram: boxed gates on qubit wires,
+                              columns aligned across every row, two-qubit gates
+                              spanning the wires they act on
   layers                      greedy gate scheduling: parallel layers and depth
   census                      gate counts by arity (1-qubit vs 2-qubit)
   shots N SEED                run the circuit as seeded shots, show counts

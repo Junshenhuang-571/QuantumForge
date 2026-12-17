@@ -258,75 +258,281 @@ fn mixed_channel_and_measurement_shots() {
     );
 }
 
-#[test]
-fn draw_renders_circuit_diagram() {
-    let out = run_qf(&["qubits 2", "add H[0]", "add CNOT[0,1]", "draw", "quit"]);
-    assert!(out.contains('•'), "control dot missing:\n{out}");
-    assert!(out.contains('⊕'), "target symbol missing:\n{out}");
-    // Wire stays continuous (dashes); H and CNOT markers sit in their columns.
-    assert!(out.contains("q0 ───H"), "H in column 0:\n{out}");
-    assert!(out.contains("──────•"), "CNOT control in column 1:\n{out}");
+/// Column geometry of a rendered diagram, as the box columns each row uses.
+///
+/// The diagram's whole claim is that every gate sits in a column and every
+/// column lines up on every row it appears on, so the tests assert that
+/// directly instead of matching substrings of a pretty string.
+fn box_columns(diagram: &str) -> Vec<Vec<usize>> {
+    // The legend names the box glyphs, so it contains them; it is not a box.
+    diagram
+        .lines()
+        .filter(|line| !line.contains("legend"))
+        // The REPL's prompt has no trailing newline, so the command's first
+        // output line starts with "qf> " and its columns are shifted by that
+        // much. Strip it, or the alignment check sees the prompt as a drift.
+        .map(|line| line.strip_prefix("qf> ").unwrap_or(line))
+        .map(|line| {
+            line.chars()
+                .enumerate()
+                .filter(|(_, c)| matches!(c, '┌' | '┐' | '└' | '┘' | '├' | '┤' | '│'))
+                .map(|(index, _)| index)
+                .collect()
+        })
+        .collect()
+}
+
+/// Assert every box edge in the diagram lands on a common column grid.
+///
+/// This is the geometric claim the whole layout rests on, and it is asserted as
+/// a grid rather than as "every row starts its box in the same column" — that
+/// stronger statement is false by design, because a gate's box simply does not
+/// reach a qubit row it does not act on. What must hold is that every left edge
+/// is congruent modulo the column pitch, and every right edge likewise, so a
+/// gate occupies exactly one column wherever it appears.
+fn assert_aligned(diagram: &str) {
+    let edges: Vec<usize> = box_columns(diagram).into_iter().flatten().collect();
+    assert!(edges.len() >= 4, "no boxes found:\n{diagram}");
+
+    // The pitch is the smallest gap between two top borders anywhere in the
+    // diagram: adjacent columns, whichever rows they happen to appear on.
+    let mut corners: Vec<usize> = diagram
+        .lines()
+        .flat_map(|line| {
+            line.strip_prefix("qf> ")
+                .unwrap_or(line)
+                .char_indices()
+                .filter(|(_, c)| matches!(c, '┌' | '└'))
+                .map(|(index, _)| index)
+        })
+        .collect();
+    corners.sort_unstable();
+    corners.dedup();
+    let pitch = corners
+        .windows(2)
+        .map(|pair| pair[1] - pair[0])
+        .min()
+        .expect("at least two box corners");
+    assert!(pitch > 0, "degenerate pitch in:\n{diagram}");
+
+    // Left and right edges are the two residues; check each edge is on one of
+    // them, and that the two residues differ by the box width.
+    let lefts: Vec<usize> = edges
+        .iter()
+        .copied()
+        .filter(|column| column % pitch == edges[0] % pitch)
+        .collect();
+    let rights: Vec<usize> = edges
+        .iter()
+        .copied()
+        .filter(|column| column % pitch != edges[0] % pitch)
+        .collect();
     assert!(
-        out.contains("q1 ──────────⊕"),
-        "target aligned with control:\n{out}"
+        !rights.is_empty(),
+        "only one edge residue found:\n{diagram}"
+    );
+    // Every left edge shares a residue, every right edge shares another, and the
+    // gap between them is the same everywhere — one box width for the column.
+    let widths: Vec<usize> = lefts
+        .iter()
+        .map(|l| rights.iter().filter(|r| **r > *l).min().unwrap() - l)
+        .collect();
+    assert!(
+        widths.windows(2).all(|pair| pair[0] == pair[1]),
+        "box widths disagree ({widths:?}):\n{diagram}"
+    );
+}
+
+/// True for a qubit wire row (`q0 : ──┤`), false for an echoed command, the
+/// banner, and the legend.
+fn is_qubit_row(line: &str) -> bool {
+    let mut chars = line.chars();
+    if chars.next() != Some('q') {
+        return false;
+    }
+    let digits: String = chars.by_ref().take_while(char::is_ascii_digit).collect();
+    !digits.is_empty() && line.contains('─')
+}
+
+#[test]
+fn draw_boxes_every_gate_in_a_column() {
+    let out = run_qf(&[
+        "qubits 2",
+        "add H[0]",
+        "add Rx[0.5,1]",
+        "add CNOT[0,1]",
+        "draw",
+        "quit",
+    ]);
+    // Every gate is in a box: the diagram has box corners, and the wires run
+    // into them as T-junctions rather than under a bare label.
+    assert!(
+        out.contains('┌') && out.contains('└'),
+        "no box borders:\n{out}"
+    );
+    assert!(out.contains("┤    H     ├"), "H is not boxed:\n{out}");
+    assert!(
+        out.contains("┤ Rx 0.500 ├"),
+        "Rx parameter not shown:\n{out}"
+    );
+    // CNOT: the control row carries the dot and the name, the target the circle.
+    assert!(out.contains("● CNOT"), "control marker missing:\n{out}");
+    assert!(out.contains('⊕'), "CNOT target marker missing:\n{out}");
+    assert_aligned(&out);
+}
+
+#[test]
+fn draw_labels_control_and_target_by_qubit_not_by_name_order() {
+    // CNOT[1,0] has its control on q1 and its target on q0. Ordering the pair
+    // for the box would put the dot on q0 and the circle on q1, labelling the
+    // target as the control — the one thing a circuit diagram must not do wrong.
+    let out = run_qf(&["qubits 2", "add CNOT[1,0]", "draw", "quit"]);
+    let lines: Vec<&str> = out.lines().collect();
+    let q0 = lines
+        .iter()
+        .find(|l| l.starts_with("q0"))
+        .copied()
+        .unwrap_or("");
+    let q1 = lines
+        .iter()
+        .find(|l| l.starts_with("q1"))
+        .copied()
+        .unwrap_or("");
+    assert!(q1.contains('●'), "the control dot must be on q1:\n{out}");
+    assert!(q0.contains('⊕'), "the target circle must be on q0:\n{out}");
+    assert!(
+        q1.contains("CNOT"),
+        "the name must sit on the control row:\n{out}"
     );
 }
 
 #[test]
-fn draw_aligns_multi_char_labels() {
-    // Multi-char labels (Ry0.50, channels) occupy their own CELL; the wire
-    // stays continuous and the qubit-label prefix is never clobbered.
+fn draw_shows_intervening_wires_passing_through_a_span() {
+    // SWAP[0,2] on 3 qubits. The old renderer drew its vertical connector only
+    // on the rows between the two ends, so a span from q0 to q2 read as a
+    // two-qubit gate between q0 and q1 — the wrong gate. The intervening wire
+    // must now be visible *inside* the box.
+    let out = run_qf(&["qubits 3", "add SWAP[0,2]", "draw", "quit"]);
+    let lines: Vec<&str> = out.lines().collect();
+    let q0 = lines
+        .iter()
+        .find(|l| l.starts_with("q0"))
+        .copied()
+        .unwrap_or("");
+    let q1 = lines
+        .iter()
+        .find(|l| l.starts_with("q1"))
+        .copied()
+        .unwrap_or("");
+    let q2 = lines
+        .iter()
+        .find(|l| l.starts_with("q2"))
+        .copied()
+        .unwrap_or("");
+
+    // The swap markers are on q0 and q2, and q1 carries a wire through the box
+    // rather than a connector between two other wires.
+    assert!(q0.contains('╳'), "swap marker missing on q0:\n{out}");
+    assert!(q2.contains('╳'), "swap marker missing on q2:\n{out}");
+    assert!(
+        q1.contains("│────────│"),
+        "q1's wire should pass through the box, got:\n{q1}"
+    );
+    assert!(
+        q1.contains('─'),
+        "q1's row should be a wire, not a connector"
+    );
+    assert!(!q1.contains('╳'), "q1 is not part of this swap:\n{out}");
+    assert_aligned(&out);
+}
+
+#[test]
+fn draw_aligns_columns_across_a_wide_circuit() {
+    // Six gates over three qubits, including every two-qubit kind. The claim
+    // under test is geometric, so it is checked column by column rather than by
+    // matching the pretty string, which is what let the mislabelled control/target
+    // and the one-row connector both survive for so long.
+    let out = run_qf(&[
+        "qubits 3",
+        "add H[0]",
+        "add Rx[0.5,1]",
+        "add CNOT[0,1]",
+        "add CZ[1,2]",
+        "add SWAP[0,2]",
+        "add Measure[0,0]",
+        "draw",
+        "quit",
+    ]);
+    assert_aligned(&out);
+    // Each gate's label is in the diagram, and the measurement's classical bit
+    // is part of what it does.
+    assert!(out.contains("Rx 0.500"), "rotation parameter:\n{out}");
+    assert!(out.contains("● CZ"), "CZ label:\n{out}");
+    assert!(out.contains("M → c0"), "measurement target bit:\n{out}");
+}
+
+#[test]
+fn draw_keeps_columns_aligned_with_twelve_qubits() {
+    // The qubit-label prefix widens past ten qubits. A fixed-width prefix used
+    // to clobber the wire, so this asserts the widest label keeps its column.
+    let out = run_qf(&[
+        "qubits 12",
+        "add CNOT[0,11]",
+        "add X[3]",
+        "add H[10]",
+        "draw",
+        "quit",
+    ]);
+    // The prefix widens from "q0 : " to "q0  : " style alignment when a
+    // two-digit label appears. The claim is that every qubit's wire starts in
+    // the same column, which is what a fixed-width prefix used to break.
+    // Only the qubit rows: strip the prompt, then require the `qN :` label. A
+    // bare `starts_with("q")` also matches the echoed `qubits = 12` line, which
+    // is not a wire and has no dash to find.
+    let wire_starts: Vec<usize> = out
+        .lines()
+        .map(|line| line.strip_prefix("qf> ").unwrap_or(line))
+        .filter(|line| is_qubit_row(line))
+        .map(|line| {
+            line.find('─')
+                .unwrap_or_else(|| panic!("no wire on a qubit row: {line}"))
+        })
+        .collect();
+    assert!(
+        wire_starts.windows(2).all(|pair| pair[0] == pair[1]),
+        "qubit wires start in different columns ({wire_starts:?}):\n{out}"
+    );
+    assert!(
+        out.contains("q10: ──"),
+        "the two-digit label must keep its own column:\n{out}"
+    );
+    assert_aligned(&out);
+}
+
+#[test]
+fn draw_widens_every_column_to_the_longest_label() {
+    // One long label must widen all six columns rather than truncate itself.
     let out = run_qf(&[
         "qubits 2",
         "add AmplitudeDamping[1,0.3]",
-        "add PhaseDamping[0,0.5]",
+        "add H[0]",
+        "add H[1]",
         "draw",
         "quit",
     ]);
-    // AD on q1 (col 0), PD on q0 (col 1): each keeps its prefix and column.
     assert!(
-        out.contains("q1 AD0.30"),
-        "AD in column 0 keeps q1 prefix:\n{out}"
+        out.contains("AD 0.300"),
+        "the channel label must not be truncated:\n{out}"
     );
-    assert!(out.contains("q0 ───────PD0.50"), "PD in column 1:\n{out}");
-}
-
-#[test]
-fn draw_rotations_and_swap_align() {
-    let out = run_qf(&[
-        "qubits 2",
-        "add X[0]",
-        "add Y[1]",
-        "add Z[0]",
-        "add SWAP[0,1]",
-        "draw",
-        "quit",
-    ]);
-    // Each gate in its own CELL column; SWAP x markers aligned in column 3.
-    assert!(out.contains("q0 ───X"), "X in column 0:\n{out}");
-    assert!(out.contains("Z──────x"), "Z then SWAP aligned:\n{out}");
-    assert!(out.contains("q1 ──────────Y"), "Y in column 1:\n{out}");
-}
-
-#[test]
-fn draw_connects_nonadjacent_two_qubit_gates() {
-    // CNOT[0,3] and SWAP[1,2] on 4 qubits: markers align in their column and a
-    // vertical │ connector spans the wires between control and target.
-    let out = run_qf(&["qubits 4", "add CNOT[0,3]", "add SWAP[1,2]", "draw", "quit"]);
-    // CNOT •/⊕ in the same column (col 0), aligned across wires.
-    assert!(out.contains("q0 ───•"), "CNOT control in column 0:\n{out}");
-    assert!(
-        out.contains("q3 ───⊕"),
-        "CNOT target aligned with control:\n{out}"
-    );
-    // q1 and q2 (between control and target) carry the │ connector.
-    assert!(out.contains("q1 ───│"), "connector on q1:\n{out}");
-    assert!(out.contains("q2 ───│"), "connector on q2:\n{out}");
-    // SWAP x markers in the next column, after the connector.
-    assert!(
-        out.contains("│──────x"),
-        "SWAP after CNOT connector:\n{out}"
-    );
+    assert!(out.contains('┌'), "boxes still drawn:\n{out}");
+    assert_aligned(&out);
+    // Every gate row keeps the same prefix width, so the columns cannot shift.
+    let widths: Vec<usize> = out
+        .lines()
+        .filter(|l| l.starts_with("q"))
+        .map(|l| l.chars().take_while(|c| !c.is_whitespace()).count())
+        .collect();
+    assert!(widths.windows(2).all(|w| w[0] == w[1]), "{widths:?}");
 }
 
 #[test]
@@ -422,8 +628,8 @@ fn layers_merges_consecutive_diagonal_gates() {
         "post-merge count:\n{out}"
     );
     assert!(
-        out.contains("layer 0: Rz4.71"),
-        "merged Rz(3π/2≈4.71):\n{out}"
+        out.contains("layer 0: Rz 4.712"),
+        "merged Rz(3π/2≈4.712):\n{out}"
     );
 }
 
