@@ -26,7 +26,7 @@
 //! made them tautologies. The genuinely wrong ones are flagged at each test.
 
 use quantumforge::monitored_circuits::{
-    DMPKWire, FokkerPlanck2D, GapFokkerPlanck, LangevinSimulator, MeanFieldDensity,
+    DMPKWire, DensityProfile, FokkerPlanck2D, GapFokkerPlanck, LangevinSimulator, MeanFieldDensity,
     MonitoredCircuitParams, asymptotic_drift_velocities, diagnostics, drift_vector, exact_pdf,
     extract_lyapunov_exponents, improved_long_time_pdf_z1_z2, improved_pair_normalization,
     long_time_pdf, lyapunov_spectrum_projective, lyapunov_spectrum_weak, nu_ratio, prepotential,
@@ -1296,6 +1296,151 @@ fn the_boundary_layer_width_is_independent_of_n() {
         "peak densities {peak1} and {peak2} are not within 5% of N/(2a) = \
          {uniform1} and {uniform2}"
     );
+}
+
+/// A normalized profile is numbers first and a plotted row second, and the
+/// numbers are what a test should assert on.
+///
+/// The two shapes the crossover is about are distinguished by how many columns
+/// stay near the peak: a semicircle keeps a small minority and a plateau keeps
+/// nearly all of them. At 65 columns the counts differ by a factor of three,
+/// which is a statement about the density rather than about how a terminal
+/// renders it.
+#[test]
+fn density_profile_counts_peak_columns_by_shape() {
+    let columns = 65usize;
+
+    let uniform = DensityProfile::from_function(|_| 1.0, columns);
+    assert_eq!(uniform.columns_at_or_above(0.95), columns);
+    assert_eq!(uniform.values().len(), columns);
+
+    // sqrt(1-x^2) >= 0.95 over |x| <= sqrt(1 - 0.95^2) = 0.312, so about a
+    // fifth of the columns, not their whole span.
+    let semicircle = DensityProfile::from_function(|x| (1.0 - x * x).max(0.0).sqrt(), columns);
+    let dome_columns = semicircle.columns_at_or_above(0.95);
+    assert!(
+        (15..=25).contains(&dome_columns),
+        "semicircle keeps {dome_columns} of {columns} columns at 95% of peak"
+    );
+
+    // The solved density moves between the two: at s = 1 with N = 40 it is a
+    // plateau, at s = 1e-4 it is the semicircle the solver recovers.
+    let plateau = DensityProfile::from_solution(&MeanFieldDensity::solve(40, 1.0), columns);
+    assert!(
+        plateau.columns_at_or_above(0.95) > 50,
+        "s = 1 does not look like a plateau: {} of {columns}",
+        plateau.columns_at_or_above(0.95)
+    );
+    let dome = DensityProfile::from_solution(&MeanFieldDensity::solve(40, 1e-4), columns);
+    assert!(
+        dome.columns_at_or_above(0.95) < 40,
+        "s = 1e-4 does not look like the semicircle: {} of {columns}",
+        dome.columns_at_or_above(0.95)
+    );
+}
+
+/// The plateau's shape, from the numbers: symmetric, flat in the interior, and
+/// falling only in a narrow band at each end.
+///
+/// The flattened interior is what distinguishes a plateau from a dome, and it
+/// is the claim the printed row makes by having no dips in it. The band at each
+/// end is the boundary layer, which is a real fall rather than an artifact of
+/// sampling, and it is narrow relative to the support.
+#[test]
+fn density_profile_is_symmetric_flat_in_the_middle_and_falls_at_the_edges() {
+    let profile = DensityProfile::from_solution(&MeanFieldDensity::solve(40, 1.0), 65);
+    let values = profile.values();
+    let middle = values.len() / 2;
+
+    // Symmetric about the centre, which the solve's inversion symmetry in z
+    // implies and the sampling must not break.
+    for (i, value) in values.iter().enumerate() {
+        assert!(
+            (value - values[values.len() - 1 - i]).abs() < 1e-9,
+            "profile is not symmetric about its centre at column {i}"
+        );
+    }
+
+    // Flat in the interior: the middle ten columns agree with the peak to
+    // within a fraction of a percent. A semicircle over the same columns
+    // varies by several percent, so this is a statement about the plateau
+    // rather than a loose tolerance.
+    let interior = &values[middle - 5..=middle + 5];
+    let interior_peak = interior.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+    let interior_min = interior.iter().cloned().fold(f64::INFINITY, f64::min);
+    assert!(
+        (interior_peak - interior_min) / interior_peak < 5e-3,
+        "the plateau's interior varies by more than 0.5%: {interior_min} to {interior_peak}"
+    );
+
+    // Falls only at the ends: the outermost columns are below the interior,
+    // and the drop is concentrated in the outer ten columns rather than spread
+    // across the whole profile.
+    let edge_min = values[..10].iter().cloned().fold(f64::INFINITY, f64::min);
+    assert!(
+        edge_min < 0.9 * interior_peak,
+        "the profile does not fall near the edge: outermost minimum {edge_min} \
+         against interior peak {interior_peak}"
+    );
+
+    // Monotone outward from the centre on both sides, which is the rest of the
+    // shape: no interior bump. A first version of this assertion walked from
+    // the edge inward while claiming the values were already at the peak,
+    // which is the dome's shape and not this one.
+    for i in 1..middle {
+        assert!(
+            values[i] >= values[i - 1] - 1e-12,
+            "the profile falls moving toward the centre at column {i}"
+        );
+    }
+    for i in middle + 1..values.len() {
+        assert!(
+            values[i] <= values[i - 1] + 1e-12,
+            "the profile rises moving away from the centre at column {i}"
+        );
+    }
+
+    // The grid spans the whole support, so the edge columns sample the
+    // boundary layer rather than a zero from outside the support.
+    assert_eq!(profile.abscissa(0), -1.0);
+    assert_eq!(profile.abscissa(values.len() - 1), 1.0);
+}
+
+/// The plotted row is a view of the numbers, and the mapping is total and
+/// ordered: a higher sample never renders lower, and a zero never renders as a
+/// visible mark.
+#[test]
+fn density_profile_row_is_an_ordered_view_of_the_numbers() {
+    let profile = DensityProfile::from_solution(&MeanFieldDensity::solve(40, 1.0), 65);
+    let row = profile.to_row();
+    assert_eq!(row.chars().count(), profile.values().len());
+
+    // The interpolant at the boundary gives a small positive value, so the
+    // edge characters are marks and not blanks — and the centre is the peak.
+    let chars: Vec<char> = row.chars().collect();
+    let middle = chars.len() / 2;
+    assert_eq!(chars[middle], '@', "the peak column should be fully shaded");
+    assert_ne!(chars[0], ' ', "an in-support column should not be blank");
+
+    // Shading is monotone in the sample: moving outward from the centre, the
+    // mark never brightens. That is the property that makes the row readable as
+    // a picture at all, and it belongs to the numbers as much as to the ramp.
+    const RAMP: [char; 10] = [' ', '.', ':', '-', '=', '+', '*', '#', '%', '@'];
+    let rank = |c: char| RAMP.iter().position(|&r| r == c).expect("ramp character");
+    let ranks: Vec<usize> = chars.iter().copied().map(rank).collect();
+    let middle = ranks.len() / 2;
+    for i in 1..middle {
+        assert!(
+            ranks[i] >= ranks[i - 1],
+            "shading brightens toward the centre on the left at column {i}"
+        );
+    }
+    for i in middle + 1..ranks.len() {
+        assert!(
+            ranks[i] <= ranks[i - 1],
+            "shading brightens toward the edge on the right at column {i}"
+        );
+    }
 }
 
 #[test]

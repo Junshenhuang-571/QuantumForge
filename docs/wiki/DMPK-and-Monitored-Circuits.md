@@ -264,9 +264,13 @@ boundary layer that ends the plateau. The `qf` REPL holds it live:
     density sweep          the profile at five times, N from the live solve
     density support        a(s) against both analytic limits
 
-The profile is drawn on one 65-column axis with the semicircle above and the
-uniform density below, so the dome flattening into a plateau reads as a change
-in the curve. Errors are printed only against the limit claimed in the current
+`DensityProfile` samples the density at a fixed resolution across the support
+into a row of numbers, normalized so the peak is 1, and renders it as characters
+in a separate step. The numbers are the data and the characters are a view, which
+is what lets a test check the shape without parsing a printed string: the
+plateau at `s = 1`, `N = 40` keeps 57 of 65 columns at 95% of peak, the
+semicircle 19, and the uniform limit all 65, and the `density` command prints
+that count alongside the plot. Errors are printed only against the limit claimed in the current
 regime — the other is shown labelled as not claimed, because an error against a
 limit that does not apply reads as a failure of the solve. Boundary-layer
 probes are bounded by the support: a probe wider than the support evaluates on

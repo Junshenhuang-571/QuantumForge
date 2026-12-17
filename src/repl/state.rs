@@ -1,7 +1,9 @@
 //! Session state and command dispatch for the QuantumForge REPL.
 
 use crate::analytic::{Assumptions, ExactComplex, Rational, ScalarExpr, Simplifier};
-use crate::monitored_circuits::{MeanFieldDensity, short_time_support, uniform_ansatz_support};
+use crate::monitored_circuits::{
+    DensityProfile, MeanFieldDensity, short_time_support, uniform_ansatz_support,
+};
 use crate::mps_qaoa::MaxCutProblem;
 use crate::parser::{parse_circuit, parse_scalar_expr};
 use crate::qaoa_transfer::{
@@ -1287,15 +1289,19 @@ impl Session {
                     println!(
                         "  {:>12}  {}",
                         format!("s = {value:.2e}"),
-                        density_row(&solution, 65)
+                        DensityProfile::from_solution(&solution, 65).to_row()
                     );
                 }
                 println!(
                     "  {:>12}  {}",
                     "semicircle",
-                    density_analytic_row(|x| (1.0 - x * x).max(0.0).sqrt(), 65)
+                    DensityProfile::from_function(|x| (1.0 - x * x).max(0.0).sqrt(), 65).to_row()
                 );
-                println!("  {:>12}  {}", "uniform", density_analytic_row(|_| 1.0, 65));
+                println!(
+                    "  {:>12}  {}",
+                    "uniform",
+                    DensityProfile::from_function(|_| 1.0, 65).to_row()
+                );
                 println!("  the dome flattens into a plateau as s grows; the plateau's edge");
                 println!("  layer has absolute width ~1, so it narrows relative to the support.");
                 return;
@@ -1371,17 +1377,18 @@ impl Session {
             );
         }
         println!("  rho(z)/rho(0) across the support, {} columns:", 65);
+        let profile = DensityProfile::from_solution(&solution, 65);
         println!(
             "  {:>12}  {}",
             "semicircle",
-            density_analytic_row(|x| (1.0 - x * x).max(0.0).sqrt(), 65)
+            DensityProfile::from_function(|x| (1.0 - x * x).max(0.0).sqrt(), 65).to_row()
         );
+        println!("  {:>12}  {}", format!("s = {s:.2e}"), profile.to_row());
         println!(
             "  {:>12}  {}",
-            format!("s = {s:.2e}"),
-            density_row(&solution, 65)
+            "uniform",
+            DensityProfile::from_function(|_| 1.0, 65).to_row()
         );
-        println!("  {:>12}  {}", "uniform", density_analytic_row(|_| 1.0, 65));
 
         // The boundary layer that ends the plateau is the part of the picture
         // that reads as a defect: the paper's ansatz is a bulk statement,
@@ -1429,6 +1436,17 @@ impl Session {
             n as f64 / (2.0 * support)
         );
         println!("    the layer's width is ~1 in absolute units, independent of N");
+        // Summarize the shape from the numbers rather than from the row: how
+        // many of the 65 columns sit near the peak. A plateau keeps most of
+        // them, a semicircle a minority, and the count is what the plot shows
+        // by eye.
+        println!(
+            "  shape: {}/65 columns at or above 95% of the peak (semicircle keeps {}, \
+             the uniform limit keeps all 65)",
+            profile.columns_at_or_above(0.95),
+            DensityProfile::from_function(|x| (1.0 - x * x).max(0.0).sqrt(), 65)
+                .columns_at_or_above(0.95)
+        );
 
         self.density_solve = Some(DensitySession { n, s, solution });
     }
@@ -4396,43 +4414,4 @@ fn named_hamiltonian(name: &str, qubits: usize) -> Option<crate::analytic::Pauli
         _ => return None,
     }
     Some(sum)
-}
-
-/// One row of the density profile: `columns` characters spanning the support,
-/// each shaded by how close the density there is to the peak.
-///
-/// The ramp is ten levels because that is the most that stays countable in a
-/// terminal column without the eye losing track of where one step ends and the
-/// next begins. Every level but the first is a visible mark, so a near-flat
-/// density prints as an almost unbroken run rather than a blank row.
-fn density_row(solution: &MeanFieldDensity, columns: usize) -> String {
-    const RAMP: [char; 10] = [' ', '.', ':', '-', '=', '+', '*', '#', '%', '@'];
-    let peak = solution
-        .values()
-        .iter()
-        .cloned()
-        .fold(f64::NEG_INFINITY, f64::max);
-    (0..columns)
-        .map(|c| {
-            // x spans the support including both edges, so the plot shows the
-            // boundary layer rather than stopping short of it.
-            let x = -1.0 + 2.0 * c as f64 / (columns as f64 - 1.0);
-            let value = solution.value_at(x * solution.support()) / peak;
-            let level = (value * 9.0).round().clamp(0.0, 9.0) as usize;
-            RAMP[level]
-        })
-        .collect()
-}
-
-/// The same row shape for a closed form, so a solved density can be placed
-/// directly above and below its analytic limits and compared by eye.
-fn density_analytic_row(f: impl Fn(f64) -> f64, columns: usize) -> String {
-    const RAMP: [char; 10] = [' ', '.', ':', '-', '=', '+', '*', '#', '%', '@'];
-    (0..columns)
-        .map(|c| {
-            let x = -1.0 + 2.0 * c as f64 / (columns as f64 - 1.0);
-            let level = (f(x) * 9.0).round().clamp(0.0, 9.0) as usize;
-            RAMP[level]
-        })
-        .collect()
 }

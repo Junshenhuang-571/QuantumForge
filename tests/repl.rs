@@ -46,31 +46,25 @@ fn density_command_solves_and_reports_both_analytic_limits() {
         out.contains("not the claimed limit here"),
         "the unclaimed error must be labelled:\n{out}"
     );
-    // The plateau is visible in the profile: almost every column sits at the
-    // peak shading, where the semicircle reaches the peak over a handful of
-    // columns and falls to nothing in between. Counting peak columns is the
-    // direct measure of flatness — and unlike trimming a character set off a
-    // row, it does not depend on the ramp's exact choice of edge characters.
-    let row = out
+    // The shape line is derived from the sampled numbers rather than from the
+    // plotted characters, so it is a count of columns near the peak that the
+    // command computes and prints. Reading it out of the output is safe
+    // precisely because the number does not depend on label widths, on the
+    // ramp's choice of edge characters, or on an off-by-one in a substring
+    // read — the three ways the earlier string-based check went wrong.
+    let shape = out
         .lines()
-        .find(|line| line.trim_start().starts_with("s = 1.00e0"))
-        .expect("profile row");
-    let plot: String = row.chars().skip(16).collect();
-    let peak_columns = plot.matches('@').count();
+        .find(|line| line.contains("columns at or above 95% of the peak"))
+        .unwrap_or_else(|| panic!("shape line missing:\n{out}"));
+    let plateau_columns: usize = shape
+        .split('/')
+        .next()
+        .and_then(|prefix| prefix.rsplit(' ').next())
+        .and_then(|digits| digits.parse().ok())
+        .unwrap_or_else(|| panic!("no column count in: {shape:?}"));
     assert!(
-        peak_columns > 50,
-        "the s = 1 profile is not a plateau: {plot:?} ({peak_columns} of {} columns \
-         at peak)",
-        plot.chars().count()
-    );
-    let semicircle = out
-        .lines()
-        .find(|line| line.trim_start().starts_with("semicircle"))
-        .expect("semicircle row");
-    let plateau_contrast = semicircle.matches('@').count();
-    assert!(
-        plateau_contrast < peak_columns / 2,
-        "the semicircle row should have far fewer peak columns: {semicircle:?}"
+        plateau_columns > 50,
+        "the s = 1 profile is not a plateau: {plateau_columns} of 65 columns"
     );
 }
 

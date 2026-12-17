@@ -19,49 +19,10 @@
 //! model, the derivation, and what is claimed versus not.
 
 use quantumforge::monitored_circuits::{
-    GapFokkerPlanck, MeanFieldDensity, MonitoredCircuitParams, asymptotic_drift_velocities,
-    diagnostics, lyapunov_spectrum_projective, lyapunov_spectrum_weak, nu_ratio,
-    short_time_level_density, short_time_support, uniform_ansatz_support,
+    DensityProfile, GapFokkerPlanck, MeanFieldDensity, MonitoredCircuitParams,
+    asymptotic_drift_velocities, diagnostics, lyapunov_spectrum_projective, lyapunov_spectrum_weak,
+    nu_ratio, short_time_level_density, short_time_support, uniform_ansatz_support,
 };
-
-/// One row of the density profile: `columns` characters spanning the support,
-/// each shaded by how close the density there is to the peak.
-///
-/// The ramp is ten levels because that is the most that stays readable in a
-/// terminal column without the eye losing track of where one step ends and the
-/// next begins. Every level but the first is a visible mark, so a density that
-/// is nearly flat prints as an almost unbroken run rather than a blank row.
-fn profile_row(solution: &MeanFieldDensity, columns: usize) -> String {
-    const RAMP: [char; 10] = [' ', '.', ':', '-', '=', '+', '*', '#', '%', '@'];
-    let peak = solution
-        .values()
-        .iter()
-        .cloned()
-        .fold(f64::NEG_INFINITY, f64::max);
-    (0..columns)
-        .map(|c| {
-            // x spans the support, including both edges, so the plot shows the
-            // boundary layer rather than stopping short of it.
-            let x = -1.0 + 2.0 * c as f64 / (columns as f64 - 1.0);
-            let value = solution.value_at(x * solution.support()) / peak;
-            let level = (value * 9.0).round().clamp(0.0, 9.0) as usize;
-            RAMP[level]
-        })
-        .collect()
-}
-
-/// The same row shape for a closed form, so the numerical density can be placed
-/// directly above and below its two analytic limits and compared by eye.
-fn analytic_row(f: impl Fn(f64) -> f64, columns: usize) -> String {
-    const RAMP: [char; 10] = [' ', '.', ':', '-', '=', '+', '*', '#', '%', '@'];
-    (0..columns)
-        .map(|c| {
-            let x = -1.0 + 2.0 * c as f64 / (columns as f64 - 1.0);
-            let level = (f(x) * 9.0).round().clamp(0.0, 9.0) as usize;
-            RAMP[level]
-        })
-        .collect()
-}
 
 fn main() {
     let (qubits, p, epsilon) = (3usize, 0.1f64, 0.1f64);
@@ -255,17 +216,21 @@ fn main() {
     println!(
         "  {:>14}  {}",
         "semicircle",
-        analytic_row(|x| (1.0 - x * x).max(0.0).sqrt(), columns)
+        DensityProfile::from_function(|x| (1.0 - x * x).max(0.0).sqrt(), columns).to_row()
     );
     for &s in &[1e-4f64, 1e-2, 1e-1, 1.0] {
         let solution = MeanFieldDensity::solve(n_density, s);
         println!(
             "  {:>14}  {}",
             format!("s = {s:.0e}"),
-            profile_row(&solution, columns)
+            DensityProfile::from_solution(&solution, columns).to_row()
         );
     }
-    println!("  {:>14}  {}", "uniform", analytic_row(|_| 1.0, columns));
+    println!(
+        "  {:>14}  {}",
+        "uniform",
+        DensityProfile::from_function(|_| 1.0, columns).to_row()
+    );
 
     // Say what the last two rows are showing, because the edge is the part the
     // eye reads as a defect: the plateau ends in a boundary layer of absolute

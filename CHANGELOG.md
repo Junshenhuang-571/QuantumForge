@@ -158,6 +158,37 @@
   loosened: one asserted the plateau by trimming a character set that did not
   include the leading space, and one matched a row by substring and so found
   the `uniform ansatz is claimed here` error line instead of the reference row.
+- **`DensityProfile`, the density as a matrix of numbers rather than as a row of
+  characters.** A profile is now sampled at a fixed resolution across the
+  support into `Vec<f64>`, normalized so the peak is 1, and rendering it as text
+  is a separate step (`to_row`). The split is what removes a class of test bug:
+  the first version of the plateau assertion inspected the *plotted string*, by
+  trimming `[':', '#', '%', '@', '+']` off the row's ends and checking the
+  remainder had no gaps. The row's plot is made entirely of characters in that
+  set, so the trim ate the whole profile and left the one character it was not
+  in — the separator space one column to the left of the plot. The assertion
+  then reported a failure that was really an off-by-one, and had the leading
+  space not been there it would have reported a *pass* on a blank profile.
+  Asserting on `columns_at_or_above(0.95)` on the numbers has neither failure
+  mode, and it reports a measurable quantity: the plateau at `s = 1`, `N = 40`
+  keeps 57 of 65 columns at 95% of peak, the semicircle 19, and the uniform
+  limit all 65. The `density` REPL command prints that count, so the crossover
+  is a number in the output as well as a shape in the plot.
+- **`DensityProfile` carries three tests that assert on the numbers**: the
+  peak-column count by shape (a plateau against a dome against the uniform
+  limit, on both the analytic profiles and two solved ones); flatness and
+  symmetry of the plateau interior, with the fall concentrated in a band at each
+  end rather than spread across the profile; and the row's shading being an
+  ordered function of the samples, walking outward from the centre. The first
+  version of the flatness test asserted that the interior columns were already
+  at the peak *walking in from the edge* — which describes a dome, not a
+  plateau, and failed on the correct profile. The comment records which shape
+  that assertion was describing so it does not get written back.
+- **A doc-comment numeral is a list marker.** The `DensityProfile` doc began a
+  sentence with `1. Rendering it as text...`, which rustdoc parses as an ordered
+  list item and clippy rejects the following line as an unindented lazy
+  continuation. Reworded; the lint is `doc_lazy_continuation` and it fires on
+  `--all-targets -- -D warnings`.
 - **`improved_pair_normalization`** (see above) is joined by
   **`short_time_level_density`**, the very-short-time mean level density
   (Eq. 120), which is the semicircle that the exact solution reduces to as

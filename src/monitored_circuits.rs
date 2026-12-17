@@ -784,6 +784,112 @@ fn bracketed(low: &Option<f64>, high: &Option<f64>, n: usize) -> bool {
     }
 }
 
+/// A normalized density profile, sampled on a uniform grid across the support.
+///
+/// The samples are numbers, not characters: this is the density as the physics
+/// describes it, at a fixed resolution over `[-a, a]`, normalized so the peak is
+/// Rendering it is a separate step (`to_row`), and keeping the two apart is what
+/// lets a test assert on the profile without parsing a printed string.
+///
+/// That separation is not cosmetic. A test that checks a plotted row by trimming
+/// a character set off it can be defeated by the row's own label width; a test
+/// that checks it by substring can match an error message that happens to
+/// mention the same word. `values()` has neither failure mode.
+///
+/// ```ignore
+/// let profile = DensityProfile::from_solution(&MeanFieldDensity::solve(40, 1.0), 65);
+/// assert!(profile.columns_at_or_above(0.95) > 50);  // a plateau, by the numbers
+/// ```
+pub struct DensityProfile {
+    samples: Vec<f64>,
+}
+
+impl DensityProfile {
+    /// Sample a solved density at `columns` evenly spaced points across its
+    /// support, normalized by the peak value.
+    ///
+    /// The grid spans the whole support including both edges, so the boundary
+    /// layer that ends a plateau is part of the profile rather than something
+    /// just outside the sampled range.
+    pub fn from_solution(solution: &MeanFieldDensity, columns: usize) -> Self {
+        assert!(columns >= 2, "a profile needs at least 2 columns");
+        let peak = solution
+            .values()
+            .iter()
+            .cloned()
+            .fold(f64::NEG_INFINITY, f64::max);
+        let samples = (0..columns)
+            .map(|c| {
+                let x = -1.0 + 2.0 * c as f64 / (columns as f64 - 1.0);
+                solution.value_at(x * solution.support()) / peak
+            })
+            .collect();
+        Self { samples }
+    }
+
+    /// Sample a closed form over the same grid, so a solved density can be
+    /// compared with its analytic limits at the same abscissae.
+    ///
+    /// The function is expected to be normalized the same way `from_solution`
+    /// normalizes — peak 1 — so that the two are directly comparable. Both
+    /// analytic limits here are (`sqrt(1-x^2)` and the constant `1`), which is
+    /// why no peak search is needed for them.
+    pub fn from_function(f: impl Fn(f64) -> f64, columns: usize) -> Self {
+        assert!(columns >= 2, "a profile needs at least 2 columns");
+        let samples = (0..columns)
+            .map(|c| {
+                let x = -1.0 + 2.0 * c as f64 / (columns as f64 - 1.0);
+                f(x)
+            })
+            .collect();
+        Self { samples }
+    }
+
+    /// The sampled values, from `x = -1` through `x = +1`.
+    pub fn values(&self) -> &[f64] {
+        &self.samples
+    }
+
+    /// How many of the columns sit at or above `fraction` of the peak.
+    ///
+    /// This is the number about a shape that a plotted row shows by eye: a
+    /// plateau keeps most of its columns high and a dome keeps a minority.
+    pub fn columns_at_or_above(&self, fraction: f64) -> usize {
+        self.samples
+            .iter()
+            .filter(|&&value| value >= fraction)
+            .count()
+    }
+
+    /// The abscissa of column `c`, as a fraction of the support.
+    pub fn abscissa(&self, column: usize) -> f64 {
+        assert!(column < self.samples.len(), "column out of range");
+        -1.0 + 2.0 * column as f64 / (self.samples.len() as f64 - 1.0)
+    }
+
+    /// The profile as one row of characters, ten shading levels from empty to
+    /// peak.
+    ///
+    /// Every level but the first is a visible mark, so a near-flat density
+    /// prints as an almost unbroken run rather than a blank row. Ten levels is
+    /// the most that stays countable in a terminal column without the eye
+    /// losing track of where one step ends and the next begins.
+    ///
+    /// This is a view, not the data. Tests should assert on `values` or
+    /// `columns_at_or_above`; both survive a change of ramp, a change of label
+    /// width, and the off-by-one that a fixed-index substring read invites.
+    pub fn to_row(&self) -> String {
+        const RAMP: [char; 10] = [' ', '.', ':', '-', '=', '+', '*', '#', '%', '@'];
+        self.samples
+            .iter()
+            .map(|&value| {
+                let level = (value * 9.0).round().clamp(0.0, 9.0) as usize;
+                RAMP[level]
+            })
+            .collect()
+    }
+}
+
 /// The regular remainder of the kernel, `R(x) = coth(x) − 1/x`.
 ///
 /// The two terms cancel to leading order, so this is evaluated by its series
