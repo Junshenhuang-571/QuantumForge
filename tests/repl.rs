@@ -29,6 +29,167 @@ fn run_qf(lines: &[&str]) -> String {
 }
 
 #[test]
+fn density_command_solves_and_reports_both_analytic_limits() {
+    let out = run_qf(&["density n=40 s=1.0", "quit"]);
+    // The three numbers the claim rests on are all present, and the one the
+    // uniform ansatz is claimed for carries its error; the semicircle error is
+    // labelled as not claimed rather than omitted.
+    assert!(out.contains("N = 40, s = 1.000000e0"), "header:\n{out}");
+    assert!(out.contains("a(s) = 83.310592"), "support:\n{out}");
+    assert!(out.contains("2Ns = 80.000000"), "linear limit:\n{out}");
+    assert!(
+        out.contains("sqrt(8Ns) = 17.888544"),
+        "semicircle limit:\n{out}"
+    );
+    assert!(out.contains("a/2Ns - 1 = +0.0414"), "claimed error:\n{out}");
+    assert!(
+        out.contains("not the claimed limit here"),
+        "the unclaimed error must be labelled:\n{out}"
+    );
+    // The plateau is visible in the profile: almost every column sits at the
+    // peak shading, where the semicircle reaches the peak over a handful of
+    // columns and falls to nothing in between. Counting peak columns is the
+    // direct measure of flatness — and unlike trimming a character set off a
+    // row, it does not depend on the ramp's exact choice of edge characters.
+    let row = out
+        .lines()
+        .find(|line| line.trim_start().starts_with("s = 1.00e0"))
+        .expect("profile row");
+    let plot: String = row.chars().skip(16).collect();
+    let peak_columns = plot.matches('@').count();
+    assert!(
+        peak_columns > 50,
+        "the s = 1 profile is not a plateau: {plot:?} ({peak_columns} of {} columns \
+         at peak)",
+        plot.chars().count()
+    );
+    let semicircle = out
+        .lines()
+        .find(|line| line.trim_start().starts_with("semicircle"))
+        .expect("semicircle row");
+    let plateau_contrast = semicircle.matches('@').count();
+    assert!(
+        plateau_contrast < peak_columns / 2,
+        "the semicircle row should have far fewer peak columns: {semicircle:?}"
+    );
+}
+
+#[test]
+fn density_command_keeps_state_live_across_calls() {
+    // `s=` alone must inherit N from the previous solve, which is the whole
+    // point of holding it in the session rather than re-parsing each time.
+    let out = run_qf(&["density n=24 s=1.0", "density s=1e-3", "quit"]);
+    // The `qf> ` prompt is printed without a trailing newline, so a command's
+    // first output line starts with the prompt rather than with the text.
+    let lines: Vec<&str> = out
+        .lines()
+        .filter(|line| line.contains("density: N ="))
+        .collect();
+    assert_eq!(lines.len(), 2, "expected two solves:\n{out}");
+    assert!(lines[0].contains("N = 24, s = 1.000000e0"), "{lines:?}");
+    assert!(
+        lines[1].contains("N = 24, s = 1.000000e-3"),
+        "s= inherited N: {lines:?}"
+    );
+}
+
+#[test]
+fn density_command_switches_regime_between_the_two_limits() {
+    // At s = 1e-3 with N = 40 the semicircle is the claimed limit; at s = 1 the
+    // uniform ansatz is. Getting the labels the wrong way round would tell the
+    // reader to check against a limit that does not apply.
+    let out = run_qf(&["density n=40 s=1e-3", "quit"]);
+    assert!(
+        out.contains("(semicircle regime, s <= 1/N)"),
+        "semicircle regime not identified:\n{out}"
+    );
+    let out = run_qf(&["density n=40 s=1.0", "quit"]);
+    assert!(
+        out.contains("(uniform ansatz is claimed here, s >> 1/N)"),
+        "uniform regime not identified:\n{out}"
+    );
+}
+
+#[test]
+fn density_command_sweep_and_support_align_the_columns() {
+    // The reference rows and the solve rows share one 12-character label, so the
+    // profiles line up on the same axis. This asserts the alignment directly
+    // rather than trusting that the padding still matches.
+    let out = run_qf(&["density n=24 s=1.0", "density sweep", "quit"]);
+    for label in ["s = 1.00e0", "semicircle", "uniform"] {
+        // Match on the label column, not a substring: the error lines above the
+        // plot also mention "uniform", and a substring match finds those first
+        // and then reports a misalignment that is not there.
+        let line = out
+            .lines()
+            .find(|line| line.trim_start().starts_with(label))
+            .unwrap_or_else(|| panic!("{label} row missing:\n{out}"));
+        let plot_start = line.find("  ").expect("indent") + 2 + 12;
+        let marker = line
+            .chars()
+            .nth(plot_start)
+            .unwrap_or_else(|| panic!("row too short:\n{line}"));
+        assert_eq!(
+            marker, ' ',
+            "row '{label}' does not start its plot at column {plot_start}:\n{line}"
+        );
+    }
+    let out = run_qf(&["density n=24 s=1.0", "density support", "quit"]);
+    assert!(
+        out.contains("density support: a(s) vs both analytic limits, N = 24"),
+        "support:\n{out}"
+    );
+    assert!(
+        out.contains("the two limits meet at s = 2/N = 0.083333"),
+        "crossing:\n{out}"
+    );
+    assert!(
+        out.contains("not the claimed limit"),
+        "regime marking:\n{out}"
+    );
+}
+
+#[test]
+fn density_command_rejects_arguments_it_cannot_honour() {
+    // A solve with no state yet cannot be read by a sub-command, and a
+    // sub-command takes no parameters: both are errors, not silent defaults.
+    let out = run_qf(&["density sweep", "quit"]);
+    assert!(
+        out.contains("no solve yet"),
+        "sweep without a live solve should say so:\n{out}"
+    );
+    // A sub-command alongside parameters: `sweep` is a known name, so it is the
+    // argument, not the name, that is rejected.
+    let out = run_qf(&["density s=1.0 sweep", "quit"]);
+    assert!(
+        out.contains("takes no other arguments"),
+        "a sub-command with extra arguments should be rejected:\n{out}"
+    );
+    // A malformed name is a name error, not an argument error, and is reported
+    // before any session state is consulted.
+    let out = run_qf(&["density n=24 s=1.0 sweep=1", "quit"]);
+    assert!(
+        out.contains("unknown sub-command 'sweep=1'"),
+        "malformed sub-command should be a name error:\n{out}"
+    );
+    let out = run_qf(&["density n=1", "quit"]);
+    assert!(
+        out.contains("n= must be an integer >= 2"),
+        "n bound:\n{out}"
+    );
+    let out = run_qf(&["density s=0", "quit"]);
+    assert!(
+        out.contains("s= must be positive and finite"),
+        "s bound:\n{out}"
+    );
+    let out = run_qf(&["density sideways", "quit"]);
+    assert!(
+        out.contains("unknown sub-command"),
+        "unknown sub-command:\n{out}"
+    );
+}
+
+#[test]
 fn bell_state_and_bloch() {
     let out = run_qf(&["qubits 2", "add H[0]", "add CNOT[0,1]", "run", "quit"]);
     assert!(out.contains("|00>  +0.7071"), "Bell |00> missing:\n{out}");

@@ -37,10 +37,13 @@ without further explanation.
 The module is verified but its entry points are thin, and an equation nobody
 can run is not a result.
 
-- **REPL access to the crossover.** `qf` has commands for entropy, VQE, thermal
-  states and QEC, but not for the density of states. A `density` command
-  holding live state would let the crossover be driven interactively rather
-  than read off an example's output.
+- ~~**REPL access to the crossover.**~~ Done: `density [n=N] [s=S]` holds the
+  solve in the session, with `sweep` and `support` sub-commands reading it, and
+  the profile rendered on one shared axis. `qf` had commands for entropy, VQE,
+  thermal states and QEC but none for the density of states; that gap is closed.
+- **A REPL command for the gap Fokker-Planck solver.** The same live-state
+  treatment applied to `GapFokkerPlanck`, which currently runs only in the
+  example. The pattern is established and this is the next instance of it.
 - **Refresh `docs/coverage.md`.** The line-coverage record predates 0.3.1 and
   is the page the README cites.
 - **A named outside contribution.** `docs/good-first-issues.md` lists six

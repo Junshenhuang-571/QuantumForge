@@ -125,6 +125,39 @@
   paper's "|z ± a| > ε, where ε > 0 is an order one constant" made numerical.
   Both are now tests, so the non-vanishing edge is a documented property rather
   than a surprise to whoever reads the output next.
+- **`density`, a REPL command that makes the crossover interactive.** The
+  mean-field density was reachable only from the example and its tests, which is
+  the demo shape this project is trying to get away from. `density [n=N] [s=S]`
+  holds the solve in the session: `density s=1e-3` after `density n=40 s=1.0`
+  inherits N, and `density sweep` walks the profile across five times from the
+  same starting point while `density support` prints `a(s)` against both analytic
+  limits. The profile is rendered on one 65-column axis with the semicircle and
+  the uniform density above and below it, so the dome flattening into a plateau
+  is visible as a change in the curve rather than a shift of the axis.
+- **The density command reports the error only against the limit that is
+  claimed in that regime.** At `s = 1e-3` with `N = 40` the support sits a
+  factor of 7 below `2Ns`, and printing that ratio unattributed reads as a
+  failure of the solve rather than as a statement about where the ansatz
+  applies. It is now printed labelled `for reference; not the claimed limit
+  here`, with the claimed semicircle comparison carrying the interpretation.
+- **Boundary-layer probes are bounded by the support.** The probe distances are
+  absolute, so a probe wider than the support evaluates on the far side of the
+  origin and reports a density for the wrong edge — at `s = 1e-3`, `N = 40` the
+  support is 0.57 and the `2` probe was landing near the opposite edge. Probes
+  wider than the support are now skipped, and the skipped set is named with the
+  support value so a short table is not read as a missing feature. The example
+  gained the same guard.
+- **Sub-command validation order.** `density sideways` reported `no solve yet`
+  rather than `unknown sub-command`, because the live-solve check ran first. The
+  name is now validated before anything that reads session state, so a typo is a
+  name error regardless of whether a solve exists.
+- **Five REPL integration tests** covering the live-state inheritance, both
+  regime labels, the plateau as a count of peak columns rather than a trimmed
+  character string, column alignment across the profile rows, and each rejection
+  path. Two of them were wrong on the first run and were corrected rather than
+  loosened: one asserted the plateau by trimming a character set that did not
+  include the leading space, and one matched a row by substring and so found
+  the `uniform ansatz is claimed here` error line instead of the reference row.
 - **`improved_pair_normalization`** (see above) is joined by
   **`short_time_level_density`**, the very-short-time mean level density
   (Eq. 120), which is the semicircle that the exact solution reduces to as

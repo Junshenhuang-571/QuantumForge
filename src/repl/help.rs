@@ -18,6 +18,13 @@ SESSION AND STATE
   ptrace Q1,Q2,...            partial trace of the density matrix to a subsystem
   purity                      trace and purity of the density matrix
   entropy                     von Neumann entropy S = -Tr(rho ln rho)
+  density [n=N] [s=S]        mean-field density of states (Eq. 130), live: later calls
+                              inherit the unstated parameter.
+    density                  show the live solve: profile + support comparison
+    density s=1e-3           re-solve at a new time, same N
+    density n=80             re-solve at a new N, same s
+    density sweep            the crossover: profile at five times, same N
+    density support          a(s) against both analytic limits, same N
   channel KIND Q P [BETA]     apply a noise channel to the density matrix (needs noisy/mix).
                               KIND = dep|ad|pd|th; th is thermal damping with excitation rate
                               exp(-BETA)*gamma_down.

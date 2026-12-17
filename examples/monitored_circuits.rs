@@ -276,7 +276,22 @@ fn main() {
     let s = 1.0f64;
     let solution = MeanFieldDensity::solve(n_density, s);
     let peak = solution.values()[solution.nodes().len() / 2];
-    for &d in &[0.5f64, 1.0, 2.0, 5.0] {
+    // The probes are absolute distances, so they only mean anything when they
+    // fit inside the support. N = 40 at s = 1 puts the support at 83 and every
+    // probe fits with room to spare; the filter keeps the printout honest if
+    // either is changed, because a probe wider than the support evaluates on
+    // the far side of the origin and reports a density for the wrong edge.
+    let probes: Vec<f64> = [0.5f64, 1.0, 2.0, 5.0]
+        .into_iter()
+        .filter(|&d| d < solution.support())
+        .collect();
+    if probes.is_empty() {
+        println!(
+            "    (support is {}, narrower than the 0.5 probe)",
+            solution.support()
+        );
+    }
+    for &d in &probes {
         println!(
             "    {d:>5} from the edge: rho/rho0 = {:.3}",
             solution.value_at(solution.support() - d) / peak

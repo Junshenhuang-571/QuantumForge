@@ -255,9 +255,22 @@ Three analytic predictions it is checked against, each independent of the solver
   from above with an error that depends on `a = 2Ns` alone, and the two analytic
   supports cross at `s = 2/N`.
 
-`cargo run --example monitored_circuits` renders the crossover: the normalized
-profile against both analytic limits, and the boundary layer that ends the
-plateau.
+The crossover is reachable two ways. `cargo run --example monitored_circuits`
+renders the normalized profile against both analytic limits, together with the
+boundary layer that ends the plateau. The `qf` REPL holds it live:
+
+    density n=40 s=1.0     solve, print profile and support comparison
+    density s=1e-3         re-solve at a new time, same N (state is live)
+    density sweep          the profile at five times, N from the live solve
+    density support        a(s) against both analytic limits
+
+The profile is drawn on one 65-column axis with the semicircle above and the
+uniform density below, so the dome flattening into a plateau reads as a change
+in the curve. Errors are printed only against the limit claimed in the current
+regime — the other is shown labelled as not claimed, because an error against a
+limit that does not apply reads as a failure of the solve. Boundary-layer
+probes are bounded by the support: a probe wider than the support evaluates on
+the far side of the origin and would report the wrong edge.
 
 ## Claims this page does not make
 

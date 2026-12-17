@@ -1,6 +1,7 @@
 //! Session state and command dispatch for the QuantumForge REPL.
 
 use crate::analytic::{Assumptions, ExactComplex, Rational, ScalarExpr, Simplifier};
+use crate::monitored_circuits::{MeanFieldDensity, short_time_support, uniform_ansatz_support};
 use crate::mps_qaoa::MaxCutProblem;
 use crate::parser::{parse_circuit, parse_scalar_expr};
 use crate::qaoa_transfer::{
@@ -25,6 +26,18 @@ pub struct QaoaTransferSession {
     pub acceptor: MaxCutProblem,
     /// Outcome of the run.
     pub outcome: TransferOutcome,
+}
+
+/// Last mean-field density-of-states solve, kept live so `density` can re-solve
+/// at a new `s` without restating `n`, and `density sweep` can walk the
+/// crossover from the same starting point.
+pub struct DensitySession {
+    /// Number of singular values N in the solve.
+    pub n: usize,
+    /// Rescaled time s = Gamma t / 8 the solve was done at.
+    pub s: f64,
+    /// The solved density, with its support fixed by number conservation.
+    pub solution: MeanFieldDensity,
 }
 
 /// Mutable REPL session: the live qubit register, accumulated circuit source,
@@ -53,6 +66,8 @@ pub struct Session {
     pub qec_code: Option<QecCode>,
     /// Last `qaoa-transfer` run, if any
     pub qaoa_transfer: Option<QaoaTransferSession>,
+    /// Last `density` solve: the parameters and the solved mean-field density.
+    pub density_solve: Option<DensitySession>,
 }
 
 impl Session {
@@ -72,6 +87,7 @@ impl Session {
             dmrg: None,
             qec_code: None,
             qaoa_transfer: None,
+            density_solve: None,
         }
     }
 
@@ -132,6 +148,7 @@ impl Session {
             "mbqc" => self.cmd_mbqc(rest),
             "anneal" => self.cmd_anneal(rest),
             "qaoa-transfer" => self.cmd_qaoa_transfer(rest),
+            "density" => self.cmd_density(rest),
             "qaoa-angles" => self.cmd_qaoa_angles(rest),
             "qaoa-layers" => self.cmd_qaoa_layers(),
             "qaoa-layer" => self.cmd_qaoa_layer(rest),
@@ -1193,6 +1210,227 @@ impl Session {
             return;
         }
         run_qnn(&qnn, &data, &cfg);
+    }
+
+    /// `density [n=N] [s=S]` — the mean-field density of states, Eq. 130 of
+    /// Bulchandani-Sondhi-Chalker, solved on `[-a(s), a(s)]` with `a(s)` from
+    /// number conservation. Live: later calls inherit the unstated parameter.
+    ///
+    ///   density                    show the live solve (profile + support table)
+    ///   density s=0.1              re-solve at a new time, same N
+    ///   density n=80               re-solve at a new N, same s
+    ///   density n=40 s=1.0         set both
+    ///   density sweep              the crossover: profile at five times, same N
+    ///   density support            a(s) against both analytic limits, same N
+    ///
+    /// The crossover this shows is the density's own: a semicircle at very short
+    /// times, a plateau with a boundary layer of absolute width of order one at
+    /// longer times, and the two analytic supports crossing at `s = 2/N`.
+    fn cmd_density(&mut self, rest: &str) {
+        // Sub-commands that read rather than set the live solve.
+        let mut n_given: Option<usize> = None;
+        let mut s_given: Option<f64> = None;
+        let mut sub = "";
+        for word in rest.split_whitespace() {
+            if let Some(value) = word.strip_prefix("n=") {
+                match value.parse::<usize>() {
+                    Ok(v) if v >= 2 => n_given = Some(v),
+                    _ => return eprintln!("density error: n= must be an integer >= 2"),
+                }
+            } else if let Some(value) = word.strip_prefix("s=") {
+                match value.parse::<f64>() {
+                    // s is a rescaled time; zero would degenerate the kernel.
+                    Ok(v) if v > 0.0 && v.is_finite() => s_given = Some(v),
+                    _ => return eprintln!("density error: s= must be positive and finite"),
+                }
+            } else {
+                sub = word;
+            }
+        }
+        // Validate the sub-command name before anything that depends on session
+        // state. Reporting "no solve yet" for a typo'd sub-command tells the
+        // reader the wrong thing: the name is wrong whether or not a solve
+        // exists yet.
+        if !matches!(sub, "" | "sweep" | "support") {
+            return eprintln!(
+                "density: unknown sub-command '{sub}' (sweep | support, or nothing for the live solve)"
+            );
+        }
+        if !sub.is_empty() && (n_given.is_some() || s_given.is_some()) {
+            return eprintln!(
+                "density error: '{sub}' takes no other arguments (it reads the live solve)"
+            );
+        }
+
+        // Inherit, then update the live parameters. `sweep` and `support` read
+        // the live solve, so one must exist; a bare `density` may create it and
+        // defaults to N = 40 at s = 1.
+        let (n, s) = match &self.density_solve {
+            Some(session) => (n_given.unwrap_or(session.n), s_given.unwrap_or(session.s)),
+            None if sub.is_empty() => (n_given.unwrap_or(40), s_given.unwrap_or(1.0)),
+            None => {
+                return eprintln!("density: no solve yet — try `density s=1.0` first");
+            }
+        };
+
+        match sub {
+            "sweep" => {
+                println!("density sweep: rho(z)/rho(0) across the support, N = {n}");
+                println!("  (all rows share one 65-column axis: z/a = -1 to +1)");
+                let ladder = [1e-4f64, 1e-2, 1e-1, 1.0, 10.0];
+                for &value in &ladder {
+                    let solution = MeanFieldDensity::solve(n, value);
+                    // The label is padded to the same width as the semicircle
+                    // and uniform rows below it, so the profiles line up and a
+                    // shape change reads as a change in the curve rather than
+                    // as a shift of the axis.
+                    println!(
+                        "  {:>12}  {}",
+                        format!("s = {value:.2e}"),
+                        density_row(&solution, 65)
+                    );
+                }
+                println!(
+                    "  {:>12}  {}",
+                    "semicircle",
+                    density_analytic_row(|x| (1.0 - x * x).max(0.0).sqrt(), 65)
+                );
+                println!("  {:>12}  {}", "uniform", density_analytic_row(|_| 1.0, 65));
+                println!("  the dome flattens into a plateau as s grows; the plateau's edge");
+                println!("  layer has absolute width ~1, so it narrows relative to the support.");
+                return;
+            }
+            "support" => {
+                let crossover = 2.0 / n as f64;
+                println!("density support: a(s) vs both analytic limits, N = {n}");
+                println!("  the two limits meet at s = 2/N = {crossover:.6}");
+                println!(
+                    "  {:>10} {:>12} {:>12} {:>12} {:>9}",
+                    "s", "a(s)", "2Ns", "sqrt(8Ns)", "a/2Ns-1"
+                );
+                for &value in &[crossover / 8.0, crossover, crossover * 8.0, 1.0, 10.0] {
+                    let solution = MeanFieldDensity::solve(n, value);
+                    let linear = uniform_ansatz_support(value, n);
+                    let semicircle = short_time_support(value, n);
+                    // Mark the rows where the ansatz is not claimed, so a ratio
+                    // outside its regime is not read at face value.
+                    let regime = if value > 8.0 / n as f64 { "ok" } else { "--" };
+                    println!(
+                        "  {:>10.5} {:>12.5} {:>12.5} {:>12.5} {:>9.4}  {regime}",
+                        value,
+                        solution.support(),
+                        linear,
+                        semicircle,
+                        solution.support() / linear - 1.0
+                    );
+                }
+                println!("  '--' marks s <= 1/N, where the uniform ansatz is not claimed");
+                println!("  and the semicircle is the wider limit.");
+                return;
+            }
+            "" => {}
+            other => {
+                return eprintln!(
+                    "density: unknown sub-command '{other}' (sweep | support, or nothing for the live solve)"
+                );
+            }
+        }
+
+        let solution = MeanFieldDensity::solve(n, s);
+        let support = solution.support();
+        let linear = uniform_ansatz_support(s, n);
+        let semicircle = short_time_support(s, n);
+        let crossover = 2.0 / n as f64;
+        println!("density: N = {n}, s = {s:.6e}  (Eq. 130, support from number conservation)");
+        println!("  a(s) = {support:.6}   2Ns = {linear:.6}   sqrt(8Ns) = {semicircle:.6}");
+        println!(
+            "  the two limits cross at s = 2/N = {crossover:.6}, which is the crossover itself"
+        );
+        // Print the error only against the limit that is claimed in this regime.
+        // An error against a limit that is not claimed is worse than no number:
+        // at s = 1e-3 the support sits a factor of 7 below 2Ns, and printing
+        // that ratio would read as a failure of the solve rather than as a
+        // statement about where the ansatz applies.
+        if s > 8.0 / n as f64 {
+            println!(
+                "  a/2Ns - 1 = {:+.4}   (uniform ansatz is claimed here, s >> 1/N)",
+                support / linear - 1.0
+            );
+            println!(
+                "  a/sqrt(8Ns) - 1 = {:+.4}   (for reference; not the claimed limit here)",
+                support / semicircle - 1.0
+            );
+        } else {
+            println!(
+                "  a/sqrt(8Ns) - 1 = {:+.4}   (semicircle regime, s <= 1/N)",
+                support / semicircle - 1.0
+            );
+            println!(
+                "  a/2Ns - 1 = {:+.4}   (for reference; not the claimed limit here)",
+                support / linear - 1.0
+            );
+        }
+        println!("  rho(z)/rho(0) across the support, {} columns:", 65);
+        println!(
+            "  {:>12}  {}",
+            "semicircle",
+            density_analytic_row(|x| (1.0 - x * x).max(0.0).sqrt(), 65)
+        );
+        println!(
+            "  {:>12}  {}",
+            format!("s = {s:.2e}"),
+            density_row(&solution, 65)
+        );
+        println!("  {:>12}  {}", "uniform", density_analytic_row(|_| 1.0, 65));
+
+        // The boundary layer that ends the plateau is the part of the picture
+        // that reads as a defect: the paper's ansatz is a bulk statement,
+        // excluding |z +- a| < eps with eps of order one. Print it so the
+        // flat-topped row is understood rather than distrusted.
+        //
+        // The probes are absolute distances, so they only mean anything when
+        // they fit inside the support. When the support is narrower than a
+        // probe, evaluating it lands on the far side of the origin and reports
+        // a density that has nothing to do with the edge it is labelled with.
+        let peak = solution
+            .values()
+            .iter()
+            .cloned()
+            .fold(f64::NEG_INFINITY, f64::max);
+        let probes: Vec<f64> = [0.5f64, 1.0, 2.0, 5.0]
+            .into_iter()
+            .filter(|&d| d < support)
+            .collect();
+        if probes.is_empty() {
+            println!(
+                "  boundary layer: support is {support:.6}, narrower than the 0.5 probe, so no \
+                 absolute-width layer fits inside it"
+            );
+        } else {
+            println!("  boundary layer, in absolute distance from the edge:");
+            for &d in &probes {
+                println!(
+                    "    {d:>5} from the edge: rho/rho0 = {:.3}",
+                    solution.value_at(support - d) / peak
+                );
+            }
+            // Say which probes were dropped and why, so a short table is not
+            // read as a missing feature.
+            if probes.len() < 4 {
+                let widest = probes.last().copied().unwrap_or(0.0);
+                println!(
+                    "    (probes wider than {widest} skipped: the support is only \
+                     {support:.6}, and a probe past the origin would report the wrong edge)"
+                );
+            }
+        }
+        println!(
+            "    peak = {peak:.6} against the uniform value N/(2a) = {:.6}",
+            n as f64 / (2.0 * support)
+        );
+        println!("    the layer's width is ~1 in absolute units, independent of N");
+
+        self.density_solve = Some(DensitySession { n, s, solution });
     }
 
     fn cmd_eval(&self, rest: &str) {
@@ -4158,4 +4396,43 @@ fn named_hamiltonian(name: &str, qubits: usize) -> Option<crate::analytic::Pauli
         _ => return None,
     }
     Some(sum)
+}
+
+/// One row of the density profile: `columns` characters spanning the support,
+/// each shaded by how close the density there is to the peak.
+///
+/// The ramp is ten levels because that is the most that stays countable in a
+/// terminal column without the eye losing track of where one step ends and the
+/// next begins. Every level but the first is a visible mark, so a near-flat
+/// density prints as an almost unbroken run rather than a blank row.
+fn density_row(solution: &MeanFieldDensity, columns: usize) -> String {
+    const RAMP: [char; 10] = [' ', '.', ':', '-', '=', '+', '*', '#', '%', '@'];
+    let peak = solution
+        .values()
+        .iter()
+        .cloned()
+        .fold(f64::NEG_INFINITY, f64::max);
+    (0..columns)
+        .map(|c| {
+            // x spans the support including both edges, so the plot shows the
+            // boundary layer rather than stopping short of it.
+            let x = -1.0 + 2.0 * c as f64 / (columns as f64 - 1.0);
+            let value = solution.value_at(x * solution.support()) / peak;
+            let level = (value * 9.0).round().clamp(0.0, 9.0) as usize;
+            RAMP[level]
+        })
+        .collect()
+}
+
+/// The same row shape for a closed form, so a solved density can be placed
+/// directly above and below its analytic limits and compared by eye.
+fn density_analytic_row(f: impl Fn(f64) -> f64, columns: usize) -> String {
+    const RAMP: [char; 10] = [' ', '.', ':', '-', '=', '+', '*', '#', '%', '@'];
+    (0..columns)
+        .map(|c| {
+            let x = -1.0 + 2.0 * c as f64 / (columns as f64 - 1.0);
+            let level = (f(x) * 9.0).round().clamp(0.0, 9.0) as usize;
+            RAMP[level]
+        })
+        .collect()
 }
