@@ -218,6 +218,59 @@ non-negative and normalized, which is what licenses the absence of a positivity
 clamp in the update: for input the discrete maximum principle does not cover,
 the clamp is still applied.
 
+## The density of states: semicircle to square
+
+The very-short-time mean level density is the semicircle of Eq. (120), which in
+the module's variables (`Γt = 8s`) is
+
+    rho(z, s) = sqrt(8Ns - z^2) / (4*pi*s),   |z| <= sqrt(8Ns)
+
+and is implemented as `short_time_level_density`, with `short_time_support` for
+the half-width. The prefactor `2/(pi*Gamma t)` is the only reading that
+normalizes to N over the support; the alternative `2/(pi*sqrt(Gamma t))`
+integrates to `N*sqrt(Gamma t)`, and the two differ numerically, so the
+normalization test pins the reading of the printed formula as well as the
+implementation.
+
+The crossover beyond that is Eq. (130) of the published version, which differentiates
+Eq. (129) of the paper:
+
+    integral rho(w) [1/(z-w) + coth(z-w)] dw = z/(2s),   |z| <= a(s)
+
+with `a(s)` fixed by `integral rho = N` rather than by the equation. It is
+implemented as `MeanFieldDensity`, which discretizes the principal value on
+Gauss-Legendre nodes and finds the support by a scalar root find on the number
+constraint, so no assumption is made about the density's behaviour at the
+support edges. Its full derivation is in the module documentation, with each
+step labelled as a derivation or an approximation.
+
+Three analytic predictions it is checked against, each independent of the solver:
+
+- the semicircle as `s -> 0`, which is the paper's own accuracy criterion;
+- the first correction `rho(0)/rho_semicircle(0) = sqrt(1 - 2Ns/3)`, a closed
+  form from the kernel expansion `1/(z-w) + coth(z-w) = 2/(z-w) + (z-w)/3 - ...`
+  — the solver reproduces it to 1e-4 relative at N = 16, 24, 32, 40 and 64;
+- the uniform ansatz's support `a(s) = 2Ns` (Eq. 137), implemented as
+  `uniform_ansatz_support`, valid for `s >> 1/N`. The support converges to it
+  from above with an error that depends on `a = 2Ns` alone, and the two analytic
+  supports cross at `s = 2/N`.
+
+`cargo run --example monitored_circuits` renders the crossover: the normalized
+profile against both analytic limits, and the boundary layer that ends the
+plateau.
+
+## Claims this page does not make
+
+- The mean-field closure is a leading-order approximation and its error is not
+  estimated here. It replaces the exact drift `sum_{m!=n} coth(z_n - z_m)` with
+  `integral rho(w) coth(z-w) dw`, an unconditional average, which is the same
+  kind of move that produced the wrong 1D-prefactor fix earlier in this module.
+- The density does not vanish at the support edge at any finite node count. That
+  is discretization error, converging as O(1/n), and it is tested rather than
+  hidden: the residual halves each time the node count doubles.
+- The paper's fluctuation theory (its Eqs. 139-141) is not implemented. It
+  needs the 2D correlation function.
+
 ## Sources
 
 [1] https://arxiv.org/abs/2312.09216 — Random-matrix models of monitored quantum circuits (abstract)

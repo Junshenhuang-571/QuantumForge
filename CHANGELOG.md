@@ -86,6 +86,45 @@
   matches: the principal value is discretized and the resulting matrix
   inverted, on intervals `[−a(s), a(s)]` with `a(s)` determined implicitly by
   number conservation, at `N = 50` over one thousand points.
+- **`uniform_ansatz_support`**, the uniform ansatz's `a(s) = 2Ns` — Eq. (137)
+  — giving the density's support an analytic counterpart the numerical solve
+  can be checked against. The two supports cross at `s = 2/N`, which is the
+  crossover itself: `√(8Ns)` grows as `√s` and `2Ns` linearly, so the uniform
+  law is ruled out below that point and the paper's ansatz "strictly excludes
+  the very-short-time regime" for that reason. `MeanFieldDensity::solve` is now
+  tested against it in three ways: the support converges to `2Ns` from above
+  with a relative error that is a function of `a = 2Ns` alone rather than of N
+  and s separately (0.0344 at `a = 100` reached from N = 50, s = 1, against
+  0.0348 reached from N = 100, s = 0.5 — a four-digit agreement that the paper's
+  "to leading order in a" claim implies); the two analytic supports meet
+  exactly at `s = 2/N`; and the ansatz fails loudly at `s ≪ 1/N`, where it
+  understates the semicircle by a factor of 8, so a solver that had converged
+  to the wrong branch anywhere in the very-short-time regime is caught here.
+  The example prints the same comparison, including the rows where the ansatz
+  does not apply.
+- **`MeanFieldDensity` is now reachable and visible.** It was verified but had
+  no entry point: nothing outside its own tests referenced it, and
+  `examples/monitored_circuits.rs` exercised only the Lyapunov spectra and the
+  gap solver. The example now prints the support against both analytic limits
+  and renders `rho(z)/rho(0)` across the support as an ASCII profile, next to
+  the semicircle and the uniform density for reference — a table of floats
+  hides the crossover, and the profile shows the dome flattening into a plateau
+  directly. It also prints the boundary layer of absolute width of order one
+  that ends the plateau, which is the region the paper's ansatz excludes and
+  not a failure of the solve.
+- **Two accuracy properties, measured and pinned.** The density does not vanish
+  at the support edge at any finite node count — 0.078 against the semicircle's
+  0.059 at `n = 40` and `s = 1e-5` — and that is discretization error, not a
+  defect: the residual halves every time `n` doubles (0.0366, 0.0184, 0.0093,
+  0.0046, 0.0023 over `n = 20` to 320), the O(1/n) convergence of a polynomial
+  resolving a square-root edge, while the interior reaches 0.866083 against the
+  exact 0.866025 by `n = 160`. And in the short-time regime the boundary layer
+  has an absolute width set by the physics rather than by N: two cases reaching
+  the same support `a = 103.5` through different (N, s) pairs have normalized
+  profiles that agree to 5e-3 at every distance from the edge, which is the
+  paper's "|z ± a| > ε, where ε > 0 is an order one constant" made numerical.
+  Both are now tests, so the non-vanishing edge is a documented property rather
+  than a surprise to whoever reads the output next.
 - **`improved_pair_normalization`** (see above) is joined by
   **`short_time_level_density`**, the very-short-time mean level density
   (Eq. 120), which is the semicircle that the exact solution reduces to as
@@ -403,7 +442,7 @@
   projective measurements, the long-time drift velocities, and
   `GapFokkerPlanck` forward in rescaled time, printing the measured gap
   velocity so the 4 predicted by c₁ − c₂ can be read off the output. The module
-  had 40 integration tests and no runnable example, so nothing showed what it
+    had 63 integration tests and no runnable example, so nothing showed what it
   does. It reports 4.0159 against 4.0000, a 0.4% error from upwind truncation,
   and states that the projective spectrum is undefined for n > M rather than
   printing a column of NaNs.

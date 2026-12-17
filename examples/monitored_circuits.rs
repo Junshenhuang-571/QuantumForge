@@ -19,9 +19,49 @@
 //! model, the derivation, and what is claimed versus not.
 
 use quantumforge::monitored_circuits::{
-    GapFokkerPlanck, MonitoredCircuitParams, asymptotic_drift_velocities, diagnostics,
-    lyapunov_spectrum_projective, lyapunov_spectrum_weak, nu_ratio,
+    GapFokkerPlanck, MeanFieldDensity, MonitoredCircuitParams, asymptotic_drift_velocities,
+    diagnostics, lyapunov_spectrum_projective, lyapunov_spectrum_weak, nu_ratio,
+    short_time_level_density, short_time_support, uniform_ansatz_support,
 };
+
+/// One row of the density profile: `columns` characters spanning the support,
+/// each shaded by how close the density there is to the peak.
+///
+/// The ramp is ten levels because that is the most that stays readable in a
+/// terminal column without the eye losing track of where one step ends and the
+/// next begins. Every level but the first is a visible mark, so a density that
+/// is nearly flat prints as an almost unbroken run rather than a blank row.
+fn profile_row(solution: &MeanFieldDensity, columns: usize) -> String {
+    const RAMP: [char; 10] = [' ', '.', ':', '-', '=', '+', '*', '#', '%', '@'];
+    let peak = solution
+        .values()
+        .iter()
+        .cloned()
+        .fold(f64::NEG_INFINITY, f64::max);
+    (0..columns)
+        .map(|c| {
+            // x spans the support, including both edges, so the plot shows the
+            // boundary layer rather than stopping short of it.
+            let x = -1.0 + 2.0 * c as f64 / (columns as f64 - 1.0);
+            let value = solution.value_at(x * solution.support()) / peak;
+            let level = (value * 9.0).round().clamp(0.0, 9.0) as usize;
+            RAMP[level]
+        })
+        .collect()
+}
+
+/// The same row shape for a closed form, so the numerical density can be placed
+/// directly above and below its two analytic limits and compared by eye.
+fn analytic_row(f: impl Fn(f64) -> f64, columns: usize) -> String {
+    const RAMP: [char; 10] = [' ', '.', ':', '-', '=', '+', '*', '#', '%', '@'];
+    (0..columns)
+        .map(|c| {
+            let x = -1.0 + 2.0 * c as f64 / (columns as f64 - 1.0);
+            let level = (f(x) * 9.0).round().clamp(0.0, 9.0) as usize;
+            RAMP[level]
+        })
+        .collect()
+}
 
 fn main() {
     let (qubits, p, epsilon) = (3usize, 0.1f64, 0.1f64);
@@ -160,5 +200,137 @@ fn main() {
     for gap in [0.5_f64, 1.0, 2.0, 4.0] {
         let z = [gap / 2.0, -gap / 2.0];
         println!("  z1 - z2 = {gap:4.1}  =>  nu = {:.6e}", nu_ratio(&z));
+    }
+
+    // ------------------------------------------------------------------
+    // 5. The density of states: semicircle to square
+    // ------------------------------------------------------------------
+    // The mean-field equation of Eq. 130, solved for the support and the
+    // density, compared with the two analytic limits the paper gives:
+    //   * the semicircle of Eq. 120 at very short times, support sqrt(8Ns),
+    //   * the uniform ansatz of Eq. 131, support 2Ns, valid for s >> 1/N.
+    // The two supports cross at s = 2/N, which is the crossover itself.
+    let n_density = 40usize;
+    let crossover_time = 2.0 / n_density as f64;
+    println!("\nDensity of states: the semicircle-to-square crossover (N = {n_density})");
+    println!("  Eq. 130 solved on [-a(s), a(s)] with a(s) from number conservation");
+    println!("  the two analytic supports meet at s = 2/N = {crossover_time:.4}");
+
+    println!(
+        "\n  {:>8} {:>10} {:>10} {:>10} {:>9}",
+        "s", "a(s)", "2Ns", "sqrt(8Ns)", "a/2Ns-1"
+    );
+    for &s in &[
+        crossover_time / 8.0,
+        crossover_time,
+        crossover_time * 8.0,
+        1.0,
+    ] {
+        let solution = MeanFieldDensity::solve(n_density, s);
+        let linear = uniform_ansatz_support(s, n_density);
+        let semicircle = short_time_support(s, n_density);
+        // The ansatz is only claimed for s >> 1/N; mark where it is not valid
+        // rather than printing a ratio the reader might take at face value.
+        let regime = if s > 8.0 / n_density as f64 {
+            "ok"
+        } else {
+            "--"
+        };
+        println!(
+            "  {:>8.4} {:>10.4} {:>10.4} {:>10.4} {:>9.4}  {regime}",
+            s,
+            solution.support(),
+            linear,
+            semicircle,
+            solution.support() / linear - 1.0
+        );
+    }
+
+    // The normalized profile is where the crossover is legible: a semicircle is
+    // a dome and a uniform density is a plateau, and the difference survives
+    // any rescaling of either axis, which the raw numbers do not.
+    let columns = 65usize;
+    println!("\n  rho(z)/rho(0) across the support, -1 to +1 in {columns} columns:");
+    println!("  {:>14}", "z/a = -1");
+    println!(
+        "  {:>14}  {}",
+        "semicircle",
+        analytic_row(|x| (1.0 - x * x).max(0.0).sqrt(), columns)
+    );
+    for &s in &[1e-4f64, 1e-2, 1e-1, 1.0] {
+        let solution = MeanFieldDensity::solve(n_density, s);
+        println!(
+            "  {:>14}  {}",
+            format!("s = {s:.0e}"),
+            profile_row(&solution, columns)
+        );
+    }
+    println!("  {:>14}  {}", "uniform", analytic_row(|_| 1.0, columns));
+
+    // Say what the last two rows are showing, because the edge is the part the
+    // eye reads as a defect: the plateau ends in a boundary layer of absolute
+    // width of order one, which is the region the paper excludes from its
+    // ansatz, not a failure of the solve.
+    println!("\n  the flat-topped rows end in a boundary layer of absolute width ~1:");
+    println!("  the paper's ansatz is a bulk statement, excluding |z +- a| < eps.");
+    let s = 1.0f64;
+    let solution = MeanFieldDensity::solve(n_density, s);
+    let peak = solution.values()[solution.nodes().len() / 2];
+    for &d in &[0.5f64, 1.0, 2.0, 5.0] {
+        println!(
+            "    {d:>5} from the edge: rho/rho0 = {:.3}",
+            solution.value_at(solution.support() - d) / peak
+        );
+    }
+    println!(
+        "    peak = {peak:.6} against the uniform value N/(2a) = {:.6}",
+        n_density as f64 / (2.0 * solution.support())
+    );
+
+    // ------------------------------------------------------------------
+    // 6. Accuracy of the solve, measured rather than asserted
+    // ------------------------------------------------------------------
+    // The scheme resolves a square-root edge with a polynomial, so the outermost
+    // node is where the error lives. Print the convergence so the accuracy is a
+    // number in the output rather than a claim in the documentation.
+    println!("\n  edge accuracy at s = 1e-5, where the answer is the semicircle:");
+    println!(
+        "  {:>6} {:>12} {:>12} {:>10}",
+        "n", "measured", "semicircle", "error"
+    );
+    let mut previous_error = f64::INFINITY;
+    for (step, &n) in [20usize, 40, 80, 160].iter().enumerate() {
+        let solution = MeanFieldDensity::solve(n, 1e-5);
+        let mid = solution.nodes().len() / 2;
+        let x = solution.nodes()[0] / solution.support();
+        let measured = solution.values()[0] / solution.values()[mid];
+        let semicircle = (1.0 - x * x).sqrt();
+        let error = (measured - semicircle).abs();
+        // Print how much the error fell, so the halving is checkable from the
+        // output rather than taken from the documentation.
+        let halving = if step == 0 {
+            String::from("    -")
+        } else {
+            format!("{:>5.2}", previous_error / error)
+        };
+        println!("  {n:>6} {measured:>12.6} {semicircle:>12.6} {error:>10.6}  fell x{halving}");
+        previous_error = error;
+    }
+    println!("  the error halves each time n doubles — O(1/n), not a stability problem.");
+
+    // The very-short-time density itself, probed at a fixed fraction of its own
+    // support so the point is actually inside it. A fixed absolute z would fall
+    // outside for every s shown here, because the support sqrt(8Ns) shrinks
+    // faster than any constant, and would print a column of zeros that says
+    // nothing.
+    let z_fraction = 0.5f64;
+    println!("\n  short_time_level_density at z = {z_fraction}*support, N = {n_density}:");
+    for &s in &[1e-5f64, 1e-4, 1e-3] {
+        let z = z_fraction * short_time_support(s, n_density);
+        println!(
+            "    s = {s:.0e}: z = {z:.6}, rho = {:.6} (peak {:.6})",
+            short_time_level_density(z, s, n_density),
+            short_time_level_density(0.0, s, n_density)
+        );
     }
 }

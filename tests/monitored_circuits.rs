@@ -30,7 +30,7 @@ use quantumforge::monitored_circuits::{
     MonitoredCircuitParams, asymptotic_drift_velocities, diagnostics, drift_vector, exact_pdf,
     extract_lyapunov_exponents, improved_long_time_pdf_z1_z2, improved_pair_normalization,
     long_time_pdf, lyapunov_spectrum_projective, lyapunov_spectrum_weak, nu_ratio, prepotential,
-    renyi_entropy, short_time_level_density, short_time_support,
+    renyi_entropy, short_time_level_density, short_time_support, uniform_ansatz_support,
 };
 
 #[test]
@@ -1068,6 +1068,234 @@ fn mean_field_density_is_a_density() {
             "interpolation at a node failed: {value}"
         );
     }
+}
+
+/// The support `a(s)` approaches the uniform ansatz's `2Ns` (Eq. 137) from
+/// above, and how far above depends only on `a = 2Ns` — not on `N` and `s`
+/// separately.
+///
+/// The N-independence half is the sharp part of the prediction. The paper claims
+/// the ansatz is accurate "to leading order in a", and if the error were
+/// instead a function of s alone or of N alone, the same `a` reached by two
+/// different (N, s) pairs would show two different ratios. It does not: they
+/// agree to a few parts in 10^4 here, which is a real constraint on the solver
+/// rather than a restatement of it.
+///
+/// The convergence half is asymptotic and monotone across the values measured:
+/// the error falls from about 3% at `a = 100` to about 1% at `a = 400`, which
+/// tracks the `log(a)/a` decay the paper's bound predicts.
+#[test]
+fn mean_field_support_converges_to_the_uniform_ansatz() {
+    // (n, s, expected a/2Ns - 1), all inside the ansatz's regime s >> 1/N.
+    let cases = [
+        (50usize, 1.0f64, 0.0344),
+        (100, 0.5, 0.0348),
+        (100, 1.0, 0.0191),
+        (200, 0.5, 0.0192),
+        (200, 1.0, 0.0106),
+    ];
+
+    for &(n, s, expected) in &cases {
+        let solution = MeanFieldDensity::solve(n, s);
+        let linear = uniform_ansatz_support(s, n);
+        let ratio = solution.support() / linear;
+        assert!(
+            (ratio - 1.0 - expected).abs() < 5e-3,
+            "n = {n}, s = {s}: a/2Ns = {ratio}, expected about {}",
+            1.0 + expected
+        );
+        // The numerical support is always at least the asymptotic value, which
+        // is what "approaches from above" means; a solver that undershoots has
+        // found the wrong branch of the support.
+        assert!(
+            solution.support() >= linear,
+            "n = {n}, s = {s}: support {} fell below the asymptotic value {linear}",
+            solution.support()
+        );
+    }
+
+    // N-independence at fixed a = 2Ns. Each pair reaches the same a by a
+    // different (N, s), so equality here is a genuinely independent check.
+    for &(a, (n1, s1), (n2, s2)) in &[
+        (100.0f64, (50usize, 1.0f64), (100usize, 0.5f64)),
+        (200.0, (100, 1.0), (200, 0.5)),
+    ] {
+        let r1 = MeanFieldDensity::solve(n1, s1).support() / a;
+        let r2 = MeanFieldDensity::solve(n2, s2).support() / a;
+        assert!(
+            (r1 - r2).abs() < 2e-3,
+            "a = {a}: ratio {r1} from (N={n1}, s={s1}) vs {r2} from (N={n2}, \
+             s={s2}) — the error is not a function of a alone"
+        );
+    }
+}
+
+/// The two analytic supports cross at `s = 2/N`, and that crossing *is* the
+/// crossover.
+///
+/// `√(8Ns)` grows as `√s` and `2Ns` linearly, so they are equal at exactly one
+/// point and the linear law is wider above it. This is the reason the uniform
+/// ansatz cannot describe very short times, and it is what the paper means by
+/// the ansatz "strictly excluding the very-short-time regime". Purely analytic,
+/// so if it fails the equation is wrong rather than the solver.
+#[test]
+fn the_two_supports_cross_at_the_crossover_time() {
+    for &n in &[8usize, 24, 64] {
+        let s_cross = 2.0 / n as f64;
+        let near = 1e-9 * (1.0 + s_cross);
+        let semi_at = short_time_support(s_cross, n);
+        let linear_at = uniform_ansatz_support(s_cross, n);
+        assert!(
+            (semi_at - linear_at).abs() < near,
+            "n = {n}: supports do not meet at s = {s_cross} \
+             (√(8Ns) = {semi_at} vs 2Ns = {linear_at})"
+        );
+
+        // Below the crossing the semicircle is wider; above it the linear law.
+        let below = s_cross * 0.25;
+        let above = s_cross * 4.0;
+        assert!(
+            short_time_support(below, n) > uniform_ansatz_support(below, n),
+            "n = {n}: semicircle should dominate at s = {below}"
+        );
+        assert!(
+            short_time_support(above, n) < uniform_ansatz_support(above, n),
+            "n = {n}: linear law should dominate at s = {above}"
+        );
+    }
+}
+
+/// The uniform ansatz is wrong outside its regime, and the solver agrees with
+/// the semicircle there instead.
+///
+/// This is the test that keeps the ansatz honest. At `s ≪ 1/N` the
+/// semicircle-vs-linear ratio diverges — at `s = 1/(64N)` it is a factor of 8 —
+/// so a solver that had converged to the wrong branch anywhere in the
+/// very-short-time regime would be caught here rather than passing because
+/// both limits happen to sit near each other.
+#[test]
+fn the_uniform_ansatz_is_not_the_very_short_time_answer() {
+    let n = 32usize;
+    // Far below the ansatz's stated regime s >> 1/N.
+    for &factor in &[1.0f64, 0.25, 1.0 / 64.0] {
+        let s = factor / (8.0 * n as f64);
+        let solution = MeanFieldDensity::solve(n, s);
+        let linear = uniform_ansatz_support(s, n);
+        let semicircle = short_time_support(s, n);
+
+        // Deep in the semicircle regime the ansatz is far too small, and the
+        // numerical support sits near the semicircle rather than near it.
+        assert!(
+            linear < semicircle,
+            "s = {s}: the ansatz already dominates at s << 1/N"
+        );
+        assert!(
+            (solution.support() - semicircle).abs() < 0.5 * semicircle,
+            "s = {s}: support {} is not near the semicircle value {semicircle}",
+            solution.support()
+        );
+    }
+}
+
+/// The density's edge value converges to the semicircle's, at first order in
+/// the node count.
+///
+/// The outermost Gauss-Legendre node sits at `z/a = 1 − O(n⁻²)`, i.e. very
+/// close to the support edge where the semicircle vanishes like `√(a−z)`. The
+/// measured value there is *not* zero and never becomes zero at any finite n —
+/// at s = 1e-5 it is 0.078 against the semicircle's 0.059 at n = 40. That is
+/// discretization error, not a defect: the residual halves every time n doubles,
+/// 0.0366 → 0.0184 → 0.0093 → 0.0046 → 0.0023 over n = 20 → 320, which is the
+/// O(1/n) convergence of a polynomial approximating a square-root edge. The
+/// interior is better still, reaching 0.866083 against the exact 0.866025 at
+/// z/a = 0.5 by n = 160.
+///
+/// This test exists so that the non-vanishing edge is a documented property
+/// rather than a surprise. The bisection support is also only resolved to
+/// 1e-12 relative, so the node positions move with it; both effects are first
+/// order and both shrink with n.
+#[test]
+fn mean_field_edge_value_converges_under_refinement() {
+    // Small enough that the answer is the semicircle to leading order.
+    let s = 1e-5f64;
+    let mut previous_error = f64::INFINITY;
+    for &n in &[20usize, 40, 80, 160] {
+        let solution = MeanFieldDensity::solve(n, s);
+        let mid = solution.nodes().len() / 2;
+        let x = solution.nodes()[0] / solution.support();
+        let measured = solution.values()[0] / solution.values()[mid];
+        let semicircle = (1.0 - x * x).sqrt();
+        let error = (measured - semicircle).abs();
+
+        // First-order convergence: halving n must at least halve the error,
+        // allowing a generous factor for the fact that the two effects above
+        // are both first order and the coarsest grid is only n = 20.
+        assert!(
+            error < previous_error * 0.75,
+            "n = {n}: edge error {error} did not fall from {previous_error}"
+        );
+        assert!(
+            error < 0.05,
+            "n = {n}: edge error {error} is larger than the discretization              this scheme is expected to carry"
+        );
+        previous_error = error;
+    }
+}
+
+/// In the short-time regime the density approaches a plateau, and the shape of
+/// the boundary layer that ends it has an absolute width set by the physics
+/// rather than by N.
+///
+/// Two cases reaching the *same* support `a` through different (N, s) pairs
+/// must have the same normalized boundary-layer profile, because the paper's
+/// excluded region is "|z ± a| > ε, where ε > 0 is an order one constant" — an
+/// absolute length, not a fraction of the support. If instead the layer scaled
+/// with a, the two profiles would differ by the ratio of their supports.
+///
+/// The two cases differ by a factor of two in both N and the resulting peak
+/// density, so this is a genuine check rather than the same computation twice.
+#[test]
+fn the_boundary_layer_width_is_independent_of_n() {
+    let (a, (n1, s1), (n2, s2)) = (103.46, (50usize, 1.0f64), (100usize, 0.5f64));
+    let first = MeanFieldDensity::solve(n1, s1);
+    let second = MeanFieldDensity::solve(n2, s2);
+    let mid1 = first.nodes().len() / 2;
+    let mid2 = second.nodes().len() / 2;
+
+    // At this N the two supports agree to about 0.05 in 103, so the comparison
+    // is at fixed a rather than merely at fixed sN.
+    assert!(
+        (first.support() - a).abs() < 0.1 && (second.support() - a).abs() < 0.1,
+        "supports are {} and {}, expected both near {a}",
+        first.support(),
+        second.support()
+    );
+
+    // Normalized profiles at the same absolute distance from the edge.
+    for &d in &[3.0f64, 10.0, 30.0] {
+        let r1 = first.value_at(first.support() - d) / first.values()[mid1];
+        let r2 = second.value_at(second.support() - d) / second.values()[mid2];
+        assert!(
+            (r1 - r2).abs() < 5e-3,
+            "d = {d}: normalized profile {r1} at N={n1} vs {r2} at N={n2} — \
+             the boundary layer is not of absolute width"
+        );
+    }
+
+    // And the bulk is flat, approaching the uniform ansatz's N/(2a) (Eq. 131),
+    // which is the value that integrates to N over a support of width 2a. Using
+    // N/a here overstates the prediction by exactly 2 and the assert below is
+    // the reason this comment exists: a first version of this test did that and
+    // failed, because the density was right and the expectation was not.
+    let peak1 = first.values()[mid1];
+    let peak2 = second.values()[mid2];
+    let uniform1 = n1 as f64 / (2.0 * first.support());
+    let uniform2 = n2 as f64 / (2.0 * second.support());
+    assert!(
+        (peak1 / uniform1 - 1.0).abs() < 0.05 && (peak2 / uniform2 - 1.0).abs() < 0.05,
+        "peak densities {peak1} and {peak2} are not within 5% of N/(2a) = \
+         {uniform1} and {uniform2}"
+    );
 }
 
 #[test]

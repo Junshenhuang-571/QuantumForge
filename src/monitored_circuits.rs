@@ -284,6 +284,28 @@ pub fn short_time_support(s: f64, n: usize) -> f64 {
     (8.0 * n as f64 * s).sqrt()
 }
 
+/// Support half-width predicted by the uniform ansatz, `a(s) = 2Ns` — Eq. (137).
+///
+/// This is the paper's *analytic* answer, valid in the short-time regime
+/// `s ≫ 1/N` (equivalently `Γt ≫ 1/N`), and it is the limit
+/// [`MeanFieldDensity`](struct@MeanFieldDensity) approaches: it is derived from
+/// the uniform density `ρ = N/2a` substituted into the free-energy functional,
+/// which is a different route from the numerical solve of the singular integral
+/// equation. The two therefore check each other rather than checking themselves.
+///
+/// The two limits meet at `s = 2/N`, where `√(8Ns) = 2Ns`. Below that the
+/// semicircle of [`short_time_level_density`] is wider; above it the linear law
+/// takes over. That crossing is the crossover the density performs, and it is
+/// why the uniform ansatz *cannot* describe very short times — a linear support
+/// grows faster than a square-root one, so the two are only equal at one point.
+///
+/// Use this as the reference in the regime it covers, and note that
+/// `MeanFieldDensity::solve` returns a support that approaches it with relative
+/// error around `log(a)/(2a)` in `a = 2Ns`, as measured in this module's tests.
+pub fn uniform_ansatz_support(s: f64, n: usize) -> f64 {
+    2.0 * n as f64 * s
+}
+
 /// Mean-field density of states: the semicircle-to-square crossover.
 ///
 /// # Derivation
@@ -296,7 +318,7 @@ pub fn short_time_support(s: f64, n: usize) -> f64 {
 ///
 ///   E[z⃗] = −Σ_{j<k} W(z_j − z_k) + Σ_j z_j²/(4s),   W(d) = log d + log sinh d.
 ///
-/// **Step 2 — mean-field closure. [approximation]** Replace Σ_{j≠n} W(z_n − z_j)
+/// **Step 2 — mean-field closure (approximation).** Replace Σ_{j≠n} W(z_n − z_j)
 /// by ∫ρ(w)W(z − w)dw. This is the step that makes the equation tractable, and
 /// it is the same kind of move that produced the wrong 1D-prefactor fix earlier
 /// in this module: the exact drift at z_n is `Σ_{m≠n} coth(z_n−z_m)`, while the
@@ -305,7 +327,7 @@ pub fn short_time_support(s: f64, n: usize) -> f64 {
 /// the standard leading-order term in N and it is what the density equation is
 /// built on, but it is not exact and its error is not estimated here.
 ///
-/// **Step 3 — the free-energy saddle. [standard, not an approximation]**
+/// **Step 3 — the free-energy saddle (standard, not an approximation).**
 /// Minimize `F[ρ] = −½∫∫ρ(z)ρ(w)W(z,w)dzdw + ∫ρ(z)z²/4s dz` subject to
 /// `∫ρ = N`. The Euler-Lagrange equation on the support is
 ///
@@ -323,16 +345,16 @@ pub fn short_time_support(s: f64, n: usize) -> f64 {
 /// x/3 − …`; writing `R(x) = coth(x) − 1/x` for the regular remainder keeps the
 /// two contributions separate and makes the principal value explicit.
 ///
-/// **Step 5 — the s → 0 check. [verification]** As s → 0 the support narrows
+/// **Step 5 — the s → 0 check (verification).** As s → 0 the support narrows
 /// and `sinh d ≈ d`, so `W(d) ≈ 2 log d` and (∗∗) reduces to
 /// `2·PV∫ρ/(z−w)dw = z/(2s)`, whose solution is `ρ = √(a²−z²)/(4s)` with
 /// `a² = 8Ns` — exactly Eq. (120). The factor of two that appears here comes
 /// from the two logarithms coinciding, not from an assumption. This is also the
 /// accuracy criterion the paper uses for its own computation, and
-/// [`mean_field_density`] is checked against it directly.
+/// [`MeanFieldDensity`] is checked against it directly.
 ///
-/// **Step 6 — the first correction, which is the real test. [derived, then
-/// verified]** Expanding the kernel gives
+/// **Step 6 — the first correction, which is the real test (derived, then
+/// verified).** Expanding the kernel gives
 ///
 /// ```text
 ///   1/(z−w) + coth(z−w) = 2/(z−w) + (z−w)/3 − (z−w)³/45 + …
@@ -393,6 +415,19 @@ pub fn short_time_support(s: f64, n: usize) -> f64 {
 /// smaller default `n`, and obtains the support from a scalar root find on the
 /// same constraint, which is the same boundary condition arrived at by a
 /// different route.
+///
+/// # The other limit: the uniform ansatz (Eq. 131 and Eq. 137)
+///
+/// The paper also solves this analytically by assuming the density is uniform,
+/// `ρ̄_s.t.(w) = N/2a` on `|w| ≤ a`, and reading off `a(s) = 2Ns` in the
+/// short-time regime `s ≫ 1/N`. That is a different route to the same object,
+/// and it is the reason Eq. (137) and [`short_time_level_density`] must meet:
+/// the semicircle support `√(8Ns)` grows as `√s` while `2Ns` grows linearly, so
+/// they are equal only at `s = 2/N` and the uniform ansatz is ruled out below
+/// it. `MeanFieldDensity::support` is checked against `uniform_ansatz_support`
+/// in the tests, including that the error is a function of `a = 2Ns` alone
+/// rather than of `N` and `s` separately, which is the paper's own
+/// "to leading order in a" statement.
 ///
 /// # Numerical scheme
 ///
