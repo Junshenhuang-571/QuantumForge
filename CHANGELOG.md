@@ -74,11 +74,18 @@
   strongest check is the first correction beyond the semicircle: expanding the
   kernel as `2/(z−w) + (z−w)/3 − …` gives the closed form
   `ρ(0)/ρ_semicircle(0) = √(1 − 2Ns/3)` with no reference to the solver, and
-  the solver reproduces it to 1e-4 relative at N = 16, 24, 32, 40 and 64. The
-  reference's own equation for this crossover could not be retrieved — both the
-  arXiv HTML and ar5iv renderings truncate inside the section where it appears,
-  and the PDF text extraction strips equation images — so the prefactors are
-  labelled as derived and not as matching the paper.
+  the solver reproduces it to 1e-4 relative at N = 16, 24, 32, 40 and 64.
+
+  Confirmed against the published version: the equation is Eq. (130) of
+  Bulchandani, Sondhi and Chalker, J. Stat. Phys. 191, 55 (2024), recovered
+  from the Springer rendering, and the prefactors match. Equations (128)–(129)
+  of the paper are served as LaTeX there, and differentiating (129) with respect
+  to z gives exactly the singular integral equation implemented here — the
+  kernel `log((z−w) sinh(z−w))` differentiates to `1/(z−w) + coth(z−w)` and the
+  right-hand side `z²/(4s)` to `z/(2s)`. The paper's numerical method also
+  matches: the principal value is discretized and the resulting matrix
+  inverted, on intervals `[−a(s), a(s)]` with `a(s)` determined implicitly by
+  number conservation, at `N = 50` over one thousand points.
 - **`improved_pair_normalization`** (see above) is joined by
   **`short_time_level_density`**, the very-short-time mean level density
   (Eq. 120), which is the semicircle that the exact solution reduces to as

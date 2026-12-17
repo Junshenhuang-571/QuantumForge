@@ -980,6 +980,10 @@ fn mean_field_density_recovers_the_semicircle_as_s_vanishes() {
 /// form against the solver across a range of N at fixed s, which is where the
 /// N-dependence is visible: the correction grows linearly in N, because it is
 /// proportional to the number of other levels a coordinate interacts with.
+///
+/// The equation being solved is confirmed to be Eq. (130) of the paper, so this
+/// is a check of the numerics against a prediction independent of them, not a
+/// check of a homemade equation against itself.
 #[test]
 fn mean_field_density_matches_the_derived_first_correction() {
     let s = 1e-3_f64;

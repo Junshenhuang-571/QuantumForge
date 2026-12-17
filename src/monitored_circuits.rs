@@ -361,18 +361,38 @@ pub fn short_time_support(s: f64, n: usize) -> f64 {
 /// matches an analytically independent prediction, which is a stronger check
 /// than self-consistency.
 ///
-/// # What matches the paper's description
+/// # Confirmation against the published version
 ///
-/// (∗∗) has the properties the reference states for its crossover equation: a
-/// principal-value kernel, a `coth(z−w)` term absent from the ordinary
-/// semicircle law, a scaling-symmetry breaking (`coth` is not homogeneous, so
-/// the equation has no `z → λz` covariance), a support `[−a(s), a(s)]` with
-/// `a(s)` set by number conservation, and recovery of the semicircle as s → 0.
-/// The prefactors and the exact normalization are not checked against the
-/// reference, because its equation could not be retrieved — both the arXiv HTML
-/// and the ar5iv rendering truncate inside the section where it is stated, and
-/// the PDF text extraction strips equation images. Everything above is
-/// therefore labelled as derived.
+/// Equation (∗∗) is Eq. (130) of Bulchandani, Sondhi and Chalker, J. Stat. Phys.
+/// 191, 55 (2024), and the prefactors match. It was recovered from the Springer
+/// rendering of the published article, which unlike both the arXiv HTML and the
+/// ar5iv conversion serves the equations as LaTeX in `\begin{aligned}` blocks.
+/// Equations (128) and (129) of the paper appear as text in that source, and
+/// differentiating (129),
+///
+/// ```text
+///   z²/(4s) − ∫ρ̄(w) log((z−w) sinh(z−w)) dw = μ,
+/// ```
+///
+/// with respect to z gives exactly (∗∗): the kernel `log((z−w) sinh(z−w))`
+/// differentiates to `1/(z−w) + coth(z−w)`, and `z²/(4s)` differentiates to
+/// `z/(2s)`. The μ Lagrange multiplier disappears, which is why the
+/// differentiated equation is closed on a support `a(s)` fixed by number
+/// conservation rather than by the equation itself.
+///
+/// The paper's own Eq. (133) contains `log((a+z) sinh(a+z))/((a−z) sinh(a−z))`,
+/// which is the same principal value this module computes: the
+/// `log((a+z)/(a−z))` part is `PV∫dw/(z−w)` over `[−a, a]` and the sinh part is
+/// the regular kernel above.
+///
+/// The numerical method matches too. The paper discretizes the principal value
+/// integral and inverts the resulting matrix at `N = 50` over one thousand
+/// points, on intervals `[−a(s), a(s)]` with `a(s)` determined implicitly by
+/// number conservation, and validates by recovering the semicircle as `s → 0`.
+/// This module uses Gauss-Legendre nodes rather than a uniform grid and a
+/// smaller default `n`, and obtains the support from a scalar root find on the
+/// same constraint, which is the same boundary condition arrived at by a
+/// different route.
 ///
 /// # Numerical scheme
 ///
