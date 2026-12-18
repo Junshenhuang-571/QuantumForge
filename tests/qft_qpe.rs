@@ -35,7 +35,7 @@ fn qft_matches_the_dft_up_to_a_global_phase() {
             }
         }
         for operation in qft.operations() {
-            circuit.operations_mut().push(*operation);
+            circuit.operations_mut().push(operation.clone());
         }
         let state = circuit.run(StateVector::zero(n).unwrap()).unwrap();
         let amplitudes = state.amplitudes();
@@ -67,7 +67,7 @@ fn phase_register_masses(deg: f64, precision: usize) -> Vec<f64> {
     let mut prep = Circuit::new();
     prep.push(Gate::X, precision); // target eigenstate |1>
     for operation in circuit.operations() {
-        prep.operations_mut().push(*operation);
+        prep.operations_mut().push(operation.clone());
     }
     let state = prep.run(StateVector::zero(precision + 1).unwrap()).unwrap();
     let probabilities: Vec<f64> = state

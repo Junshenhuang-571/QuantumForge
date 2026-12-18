@@ -337,7 +337,7 @@
 //! let mut circuit = Circuit::new();
 //! circuit.push(Gate::X, 3); // target eigenstate |1>
 //! for operation in qpe.operations() {
-//!     circuit.operations_mut().push(*operation);
+//!     circuit.operations_mut().push(operation.clone());
 //! }
 //! let state = circuit.run(StateVector::zero(4).unwrap()).unwrap();
 //! let probabilities: Vec<f64> = state

@@ -954,14 +954,14 @@ fn fuse_rotations(circuit: &mut Circuit) -> usize {
                 target: previous_target,
             }),
             CircuitOp::SingleQubit { gate, target },
-        ) = (fused_ops.last_mut(), op)
+        ) = (fused_ops.last_mut(), &op)
             && *previous_target == *target
             && let Some(fused) = try_fuse_gates(*previous_gate, *gate)
         {
             *previous_gate = fused;
             fusions += 1;
         } else {
-            fused_ops.push(op.clone());
+            fused_ops.push(op);
         }
     }
     *circuit.operations_mut() = fused_ops;

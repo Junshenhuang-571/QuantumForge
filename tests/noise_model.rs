@@ -37,8 +37,8 @@ fn plain_ops(circuit: &Circuit) -> Vec<CircuitOp> {
     circuit
         .operations()
         .iter()
+        .filter(|&operation| !matches!(operation, CircuitOp::Channel { .. }))
         .cloned()
-        .filter(|operation| !matches!(operation, CircuitOp::Channel { .. }))
         .collect()
 }
 
