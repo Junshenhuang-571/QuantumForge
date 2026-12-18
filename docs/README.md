@@ -22,6 +22,7 @@ Start here. Everything is either rendered from the source (rustdoc, on
 | inspect the published Qiskit comparison artifact | [Optimizer benchmark](artifacts/optimizer-benchmark.json) and [workflow](optimizer-experiment-workflow.md) |
 | build a small H/He electronic-structure Hamiltonian | [Quantum chemistry](wiki/Quantum-Chemistry.md) and the [build spec](quantum-chemistry-spec.md) |
 | understand the QFT/QPE conventions and verification | [QFT and phase estimation](wiki/QFT-and-QPE.md) |
+| use the chiral phase shift gate | [Chiral Phase Shift](wiki/ChiralPhaseShift.md) and the [runnable example](../examples/chiral_phase.rs) |
 | run a reproducible quantum-kernel experiment | [Quantum kernel learning](wiki/Quantum-Kernels.md) and the [design comparison](research/qml-kernel-design.md) |
 | turn a time series into fixed quantum features | [Quantum reservoir computing](wiki/Quantum-Reservoir.md) and the [design comparison](research/qrc-design.md) |
 | reproduce a QML comparison against classical baselines | [QML benchmark](qml-benchmark.md) and the [advanced design note](research/qml-advanced-design.md) |
@@ -45,6 +46,7 @@ Start here. Everything is either rendered from the source (rustdoc, on
 - [Quantum kernel learning](wiki/Quantum-Kernels.md) — angle/ZZ feature maps, exact and seeded sampled fidelity, kernel-target alignment, ridge head
 - [Quantum reservoir computing](wiki/Quantum-Reservoir.md) — fixed seeded dynamics, washout, local/pair features and ridge readout
 - [DMPK and monitored circuits](wiki/DMPK-and-Monitored-Circuits.md) — the Fokker-Planck equation for monitored circuits (arXiv:2312.09216), Lyapunov spectra, and the derived leading-gap solver
+- [Chiral Phase Shift](wiki/ChiralPhaseShift.md) — `CPS(theta, c, t)` conventions, the anti-control semantics, the native decomposition, and the one-gate Deutsch oracle
 - [MPS reservoir design](research/mps-reservoir-design.md) — wider registers without expanding the full state vector
 - [QML benchmark](qml-benchmark.md) — measured exact/sampled kernel and reservoir results against classical baselines
 - [Three-month roadmap](roadmap.md) — the scoped focus for funding and contributor onboarding
