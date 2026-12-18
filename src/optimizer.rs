@@ -110,6 +110,9 @@ pub fn circuit_depth(circuit: &Circuit) -> usize {
             | CircuitOp::Cz {
                 first: control,
                 second: target,
+            }
+            | CircuitOp::ChiralPhase {
+                control, target, ..
             } => {
                 let d = qubit_depth
                     .get(control)
@@ -185,6 +188,8 @@ pub struct CircuitCostProfile {
     pub conditional_gates: usize,
     /// Count of noise-channel operations.
     pub channels: usize,
+    /// Count of Chiral Phase Shift operations.
+    pub chiral_phase_gates: usize,
     /// Logical circuit depth from qubit/classical dependencies.
     pub depth: usize,
     /// Number of qubits in the circuit.
@@ -274,6 +279,7 @@ impl CircuitCostProfile {
                 },
                 CircuitOp::Cnot { .. } => profile.cnot_gates += 1,
                 CircuitOp::Cz { .. } => profile.cz_gates += 1,
+                CircuitOp::ChiralPhase { .. } => profile.chiral_phase_gates += 1,
                 CircuitOp::Swap { .. } => profile.swap_gates += 1,
                 CircuitOp::Measure { .. } => profile.measurements += 1,
                 CircuitOp::ConditionalSingleQubit { .. } => profile.conditional_gates += 1,
@@ -852,7 +858,7 @@ fn cancel_inverse_pairs(circuit: &mut Circuit) -> usize {
     let ops = circuit.operations();
     let mut reduced = Vec::with_capacity(ops.len());
     let mut cancellations = 0;
-    for op in ops.iter().copied() {
+    for op in ops.iter().cloned() {
         if reduced
             .last()
             .is_some_and(|previous| can_cancel_pair(previous, &op))
@@ -941,7 +947,7 @@ fn fuse_rotations(circuit: &mut Circuit) -> usize {
     let ops = circuit.operations();
     let mut fused_ops = Vec::with_capacity(ops.len());
     let mut fusions = 0;
-    for op in ops.iter().copied() {
+    for op in ops.iter().cloned() {
         if let (
             Some(CircuitOp::SingleQubit {
                 gate: previous_gate,
@@ -949,13 +955,13 @@ fn fuse_rotations(circuit: &mut Circuit) -> usize {
             }),
             CircuitOp::SingleQubit { gate, target },
         ) = (fused_ops.last_mut(), op)
-            && *previous_target == target
-            && let Some(fused) = try_fuse_gates(*previous_gate, gate)
+            && *previous_target == *target
+            && let Some(fused) = try_fuse_gates(*previous_gate, *gate)
         {
             *previous_gate = fused;
             fusions += 1;
         } else {
-            fused_ops.push(op);
+            fused_ops.push(op.clone());
         }
     }
     *circuit.operations_mut() = fused_ops;
@@ -1766,6 +1772,12 @@ pub fn try_route_to_hardware(
                 check_qubit(*first)?;
                 check_qubit(*second)?;
             }
+            CircuitOp::ChiralPhase {
+                control, target, ..
+            } => {
+                check_qubit(*control)?;
+                check_qubit(*target)?;
+            }
         }
     }
 
@@ -1816,7 +1828,7 @@ pub fn try_route_to_hardware(
                         swaps += 1;
                     }
                 } else {
-                    new_ops.push(*op);
+                    new_ops.push(op.clone());
                 }
             }
             CircuitOp::Swap { first, second } => {
@@ -1843,10 +1855,10 @@ pub fn try_route_to_hardware(
                     }
                     swaps += edges * 2 - 2;
                 } else {
-                    new_ops.push(*op);
+                    new_ops.push(op.clone());
                 }
             }
-            _ => new_ops.push(*op),
+            _ => new_ops.push(op.clone()),
         }
     }
     *circuit.operations_mut() = new_ops;

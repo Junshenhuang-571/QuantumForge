@@ -2444,7 +2444,11 @@ pub(crate) fn adjoint_gate(gate: Gate) -> Gate {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+// `Copy` and `Eq` are both dropped: a `ChiralPhase` carries an `f64`, and an
+// angle is the one payload on which a silent bit-copy or a float equality is
+// worse than a clone. `PartialEq` stays, since callers compare operations to
+// check a rewrite, and `f64` equality is well defined for the angles used here.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 /// One operation in a `Circuit`.
 pub enum CircuitOp {
     /// A one-qubit gate applied to `target`.
@@ -2475,6 +2479,20 @@ pub enum CircuitOp {
         /// The second qubit.
         second: usize,
     },
+    /// A Chiral Phase Shift: `Rz(-theta)` on the target, applied only when the
+    /// control is `|0>`.
+    ///
+    /// Defined in `chiral_phase_matrix`, with the reasoning for why the obvious
+    /// reading of "a phase depending on the control-target phase difference" is
+    /// separable and so cannot be what was meant.
+    ChiralPhase {
+        /// The rotation angle, in radians.
+        theta: f64,
+        /// The control qubit, whose `|0>` branch carries the rotation.
+        control: usize,
+        /// The target qubit, which the rotation acts on.
+        target: usize,
+    },
     /// A noise channel applied to `target`.
     Channel {
         /// The noise channel to apply.
@@ -2500,6 +2518,134 @@ pub enum CircuitOp {
         /// The target qubit.
         target: usize,
     },
+}
+
+/// The 4x4 matrix of a Chiral Phase Shift, as 16 row-major entries.
+///
+/// The gate is a `Rz(-theta)` on the target, gated on the control being `|0>`:
+///
+/// ```text
+///   CPS(θ) |0,0> = e^{+iθ} |0,0>      CPS(θ) |0,1> = e^{-iθ} |0,1>
+///   CPS(θ) |1,0> =        |1,0>      CPS(θ) |1,1> =        |1,1>
+/// ```
+///
+/// Reading the table by the state vector's index rather than by the ket: this
+/// crate numbers qubits from the **low** bit, so index `k = control + 2*target`
+/// and the four phases are `e^{+iθ}` on `k = 0`, `1` on `k = 1`, `e^{-iθ}` on
+/// `k = 2`, and `1` on `k = 3`. A first draft of this doc listed the phases as
+/// `(e^{+iθ}, e^{-iθ}, 1, 1)`, which reads correctly as a ket table and is the
+/// *transposed* gate when read as an index — rotation on the control rather than
+/// on the target. The numerical comparison against the decomposition caught it,
+/// because a transposition is a different unitary and not a relabelling.
+///
+/// **Why this definition and not the obvious one.** "A phase depending on the
+/// relative phase difference between control and target" reads most directly as
+/// `e^{iθ(a-b)}` on basis states `|a,b>`, which is `diag(1, e^{-iθ}, e^{iθ}, 1)`.
+/// That gate is separable — expanding in the diagonal two-qubit basis
+/// `{I, Z_c, Z_t, Z_c Z_t}` it is exactly `-(θ/2) Z_c + (θ/2) Z_t`, so it is
+/// `Rz` on the control times `Rz` on the target with no entangling power and no
+/// conditional structure at all. Any two-qubit diagonal gate whose phases are
+/// antisymmetric between `|01>` and `|10>` and equal on `|00>` and `|11>` is
+/// separable for the same reason, so "conditional" *and* "chiral" forces the
+/// `|00>` and `|11>` phases to differ — which is what this gate does: the
+/// rotation lands on the `control == |0>` branch, so `|00>` and `|01>` move and
+/// `|10>` and `|11>` do not.
+///
+/// A first draft of this function used `e^{±iθ/2}` on that same pair of states,
+/// which is exactly the separable gate: its `Z_c Z_t` coefficient is zero, so it
+/// is a relabelled `Rz` with no conditional structure and no entangling power.
+/// The native decomposition then disagreed with the matrix by `sin(θ)` on every
+/// entry, which is how it was caught — two different gates claiming to be one.
+/// The test that compares them is the test that found it, so it stays.
+///
+/// **Why it is chiral.** Swapping control and target conjugates the gate to
+/// `exp(iθ Z_c (I + Z_t))`, which is a different unitary for any `θ ≠ 0`. The
+/// standard controlled gates are all symmetric under that exchange — `CZ` is
+/// `diag(1,1,1,-1)` and maps to itself — so this breaks the symmetry they have.
+///
+/// The global phase is not pinned, and the form here is the one that makes the
+/// native decomposition below as short as it can be.
+pub fn chiral_phase_matrix(theta: f64) -> [Complex64; 16] {
+    let plus = Complex64::new(theta.cos(), theta.sin());
+    let minus = Complex64::new(theta.cos(), -theta.sin());
+    let one = Complex64::ONE;
+    let zero = Complex64::ZERO;
+    [
+        plus, zero, zero, zero, // k = 0: control 0, target 0 -> e^{+iθ}
+        zero, one, zero, zero, // k = 1: control 1, target 0 -> 1
+        zero, zero, minus, zero, // k = 2: control 0, target 1 -> e^{-iθ}
+        zero, zero, zero, one, // k = 3: control 1, target 1 -> 1
+    ]
+}
+
+/// The native decomposition of a Chiral Phase Shift: two `Rz` and two `CNOT`.
+///
+/// The gate factors as `exp(iθ Z_t / 2) · exp(iθ Z_c Z_t / 2)`, the two factors
+/// commute, and the second is exactly what a `CNOT`-sandwiched `Rz` produces.
+/// Written as a list of [`CircuitOp`] in application order:
+///
+/// ```text
+///   CNOT(c → t);  Rz(-θ) on t;  CNOT(c → t);  Rz(-θ) on t
+///
+/// The sign is `-θ`, because this crate's `Rz(α)` is `exp(-iαZ/2)` — the usual
+/// convention, with `Rz(0)` the identity — so `Rz(-θ)` is the `exp(+iθZ/2)` the
+/// gate is built from. A mid-edit note in this crate claimed the opposite and
+/// flipped the sign to `+θ`, which inverts the gate; the numerical comparison
+/// against `chiral_phase_matrix` is what caught it, and it is why that test
+/// exists.
+/// ```
+///
+/// Four native gates is the minimum for an entangling diagonal two-qubit
+/// unitary, since the `Z_c Z_t` coefficient cannot be absorbed into local
+/// rotations.
+pub fn chiral_phase_decomposition(theta: f64, control: usize, target: usize) -> Vec<CircuitOp> {
+    vec![
+        CircuitOp::Cnot { control, target },
+        CircuitOp::SingleQubit {
+            gate: Gate::Rz(-theta),
+            target,
+        },
+        CircuitOp::Cnot { control, target },
+        CircuitOp::SingleQubit {
+            gate: Gate::Rz(-theta),
+            target,
+        },
+    ]
+}
+
+/// Applies one native gate of a [`chiral_phase_decomposition`] to a state vector.
+///
+/// The decomposition emits only `CNOT` and `Rz`, so the match is total over what
+/// it can produce and returns an error for anything else rather than silently
+/// dropping it — an unrecognised op in a decomposition would otherwise look like
+/// a working simulation of a gate that was never applied.
+fn apply_native_to_state(op: &CircuitOp, state: &mut StateVector) -> Result<(), QuantumError> {
+    match *op {
+        CircuitOp::Cnot { control, target } => state.apply_cnot(control, target)?,
+        CircuitOp::SingleQubit { gate, target } => state.apply(gate, target)?,
+        _ => {
+            return Err(QuantumError::UnsupportedOperation(
+                "chiral phase decomposition emitted a non-native gate".to_owned(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Applies one native gate of a [`chiral_phase_decomposition`] to a density
+/// matrix. The counterpart of [`apply_native_to_state`].
+fn apply_native_to_density(op: &CircuitOp, state: &mut DensityMatrix) -> Result<(), QuantumError> {
+    match *op {
+        CircuitOp::Cnot { control, target } => state.apply_cnot(control, target)?,
+        CircuitOp::SingleQubit { gate, target } => state.apply(gate, target)?,
+        CircuitOp::Cz { first, second } => state.apply_cz(first, second)?,
+        _ => {
+            return Err(QuantumError::UnsupportedOperation(
+                "chiral phase decomposition emitted a non-native gate".to_owned(),
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Measurement counts indexed by classical-register bit values, least-significant
@@ -2603,6 +2749,19 @@ impl Circuit {
     pub fn swap(&mut self, first: usize, second: usize) {
         self.operations.push(CircuitOp::Swap { first, second });
     }
+    /// Appends a Chiral Phase Shift of angle `theta`.
+    ///
+    /// The rotation lands on `target` and is gated on `control` being `|0>`, so
+    /// exchanging the two qubits gives a different gate — that asymmetry is the
+    /// whole point. See [`chiral_phase_matrix`] for the definition and
+    /// [`chiral_phase_decomposition`] for its native form.
+    pub fn chiral_phase(&mut self, theta: f64, control: usize, target: usize) {
+        self.operations.push(CircuitOp::ChiralPhase {
+            theta,
+            control,
+            target,
+        });
+    }
     /// Appends a noise channel on `target`.
     pub fn channel(&mut self, target: usize, channel: NoiseChannel) {
         self.operations.push(CircuitOp::Channel { channel, target });
@@ -2657,6 +2816,9 @@ impl Circuit {
                 CircuitOp::Cnot { control, target } => (*control).max(*target),
                 CircuitOp::Cz { first, second } => (*first).max(*second),
                 CircuitOp::Swap { first, second } => (*first).max(*second),
+                CircuitOp::ChiralPhase {
+                    control, target, ..
+                } => (*control).max(*target),
                 CircuitOp::Channel { target, .. } => *target,
                 CircuitOp::Measure { target, .. } => *target,
                 CircuitOp::ConditionalSingleQubit { target, .. } => *target,
@@ -2735,6 +2897,9 @@ impl Circuit {
                 CircuitOp::Cnot { control, target } => (*control).max(*target),
                 CircuitOp::Cz { first, second } => (*first).max(*second),
                 CircuitOp::Swap { first, second } => (*first).max(*second),
+                CircuitOp::ChiralPhase {
+                    control, target, ..
+                } => (*control).max(*target),
                 CircuitOp::Channel { target, .. } => *target,
                 CircuitOp::Measure { target, .. } => *target,
                 CircuitOp::ConditionalSingleQubit { target, .. } => *target,
@@ -2833,6 +2998,11 @@ impl Circuit {
                 CircuitOp::Cz { first, second } => {
                     max_qubit = max_qubit.max(*first).max(*second);
                 }
+                CircuitOp::ChiralPhase {
+                    control, target, ..
+                } => {
+                    max_qubit = max_qubit.max(*control).max(*target);
+                }
                 CircuitOp::Swap { first, second } => {
                     max_qubit = max_qubit.max(*first).max(*second);
                 }
@@ -2859,6 +3029,18 @@ impl Circuit {
                 CircuitOp::Measure { .. } | CircuitOp::ConditionalSingleQubit { .. } => {
                     return Err(QuantumError::OperationRequiresShotExecution);
                 }
+                // The gate is simulated through its own native decomposition, so
+                // the simulated result is the hardware form by construction
+                // rather than a second opinion on the same maths.
+                CircuitOp::ChiralPhase {
+                    theta,
+                    control,
+                    target,
+                } => {
+                    for native in chiral_phase_decomposition(theta, control, target) {
+                        apply_native_to_state(&native, &mut state)?;
+                    }
+                }
             }
         }
         Ok(state)
@@ -2874,6 +3056,15 @@ impl Circuit {
                 CircuitOp::Channel { channel, target } => state.apply_channel(channel, target)?,
                 CircuitOp::Measure { .. } | CircuitOp::ConditionalSingleQubit { .. } => {
                     return Err(QuantumError::OperationRequiresShotExecution);
+                }
+                CircuitOp::ChiralPhase {
+                    theta,
+                    control,
+                    target,
+                } => {
+                    for native in chiral_phase_decomposition(theta, control, target) {
+                        apply_native_to_density(&native, &mut state)?;
+                    }
                 }
             }
         }
@@ -2948,6 +3139,18 @@ impl Circuit {
                     CircuitOp::Cnot { control, target } => state.apply_cnot(control, target)?,
                     CircuitOp::Cz { first, second } => state.apply_cz(first, second)?,
                     CircuitOp::Swap { first, second } => state.apply_swap(first, second)?,
+                    // Shot execution runs the same decomposition the other paths
+                    // use, so a chiral phase behaves identically whichever entry
+                    // point called it.
+                    CircuitOp::ChiralPhase {
+                        theta,
+                        control,
+                        target,
+                    } => {
+                        for native in chiral_phase_decomposition(theta, control, target) {
+                            apply_native_to_state(&native, &mut state)?;
+                        }
+                    }
                     CircuitOp::Channel { channel, target } => {
                         if allow_noise {
                             state.apply_channel_trajectory(channel, target, &mut rng)?;

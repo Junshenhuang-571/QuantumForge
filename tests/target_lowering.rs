@@ -14,7 +14,7 @@ fn linear_target(num_qubits: usize, basis: EntanglerBasis) -> TargetProfile {
 fn remap_circuit(circuit: &Circuit, mapping: &[usize]) -> Circuit {
     let mut remapped = Circuit::new();
     for operation in circuit.operations() {
-        let operation = match *operation {
+        let operation = match operation.clone() {
             CircuitOp::SingleQubit { gate, target } => CircuitOp::SingleQubit {
                 gate,
                 target: mapping[target],
@@ -30,6 +30,15 @@ fn remap_circuit(circuit: &Circuit, mapping: &[usize]) -> Circuit {
             CircuitOp::Swap { first, second } => CircuitOp::Swap {
                 first: mapping[first],
                 second: mapping[second],
+            },
+            CircuitOp::ChiralPhase {
+                theta,
+                control,
+                target,
+            } => CircuitOp::ChiralPhase {
+                theta,
+                control: mapping[control],
+                target: mapping[target],
             },
             CircuitOp::Channel { channel, target } => CircuitOp::Channel {
                 channel,

@@ -33,6 +33,7 @@ SESSION AND STATE
 
 CIRCUIT
   add <OP>                    append an op:
+                              CPS[0.5,0,1] Chiral Phase Shift (see docs/wiki/ChiralPhaseShift.md)
                               H[0] Rx[0.5,1] CNOT[0,1] CZ[0,1] SWAP[0,1] Measure[0,0]
                               IfBit[0,1,X,1] AmplitudeDamping[0,0.2] PhaseDamping[0,0.1]
                               Depolarizing[0,0.1]

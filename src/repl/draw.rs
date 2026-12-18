@@ -187,6 +187,25 @@ fn gate_content(op: &CircuitOp) -> Vec<Content> {
             }
             content
         }
+        // One content line per rail. A first draft put the gate name and the
+        // `on |0>` condition on the *same* rail, and they overwrote each other
+        // into `○ on |0>500` — which reads as a gate neither written nor drawn.
+        // The condition is a property of the gate rather than of the wire, so it
+        // goes in the legend where every row of the diagram already points.
+        CircuitOp::ChiralPhase {
+            theta,
+            control,
+            target,
+        } => vec![
+            Content {
+                rail: wire_rail(*control),
+                text: format!("○ CPS {theta:.3}"),
+            },
+            Content {
+                rail: wire_rail(*target),
+                text: "◌".to_owned(),
+            },
+        ],
         CircuitOp::Swap { first, second } => {
             let other = if *first == *second {
                 None
@@ -238,6 +257,9 @@ fn op_span(op: &CircuitOp) -> (usize, usize) {
         CircuitOp::Cnot { control, target } => ordered(*control, *target),
         CircuitOp::Cz { first, second } => ordered(*first, *second),
         CircuitOp::Swap { first, second } => ordered(*first, *second),
+        CircuitOp::ChiralPhase {
+            control, target, ..
+        } => ordered(*control, *target),
     }
 }
 
@@ -410,6 +432,9 @@ pub fn render(qubits: usize, ops: &[CircuitOp]) -> String {
     let pad = " ".repeat(prefix);
     lines.push(format!(
         "{pad}legend  ─ wire  ┌┐└┘ box  │ box side  ● control  ⊕ CNOT target  ╳ swap  M measure"
+    ));
+    lines.push(format!(
+        "{pad}        ○ CPS is a phase rotation on the target, gated on the control being |0>"
     ));
     lines.join("\n")
 }

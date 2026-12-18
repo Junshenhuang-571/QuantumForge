@@ -188,6 +188,45 @@ impl QuantumIr {
                     let (first, second) = pair(first, second)?;
                     IrOperation::Swap { first, second }
                 }
+                // The IR has no chiral-phase primitive. Lowering to the native
+                // decomposition here keeps the IR a faithful description rather
+                // than an approximation, and costs nothing downstream because
+                // every IR consumer already knows `Cnot` and `Rz`.
+                CircuitOp::ChiralPhase {
+                    theta,
+                    control,
+                    target,
+                } => {
+                    // `pair` validates that the two qubits are distinct and in
+                    // range, returning `QubitId`s the IR wants. The decomposition
+                    // takes plain indices, so the decomposition is driven from the
+                    // original indices and its output is converted back with the
+                    // helper the other arms use.
+                    let (control_id, target_id) = pair(control, target)?;
+                    for native in crate::chiral_phase_decomposition(theta, control, target) {
+                        match native {
+                            crate::CircuitOp::Cnot { control, target } => {
+                                operations.push(IrOperation::Cnot {
+                                    control: qubit(control)?,
+                                    target: qubit(target)?,
+                                });
+                            }
+                            crate::CircuitOp::SingleQubit { gate, target } => {
+                                validate_gate(operation_index, gate)?;
+                                operations.push(IrOperation::Gate {
+                                    gate,
+                                    target: qubit(target)?,
+                                });
+                            }
+                            _ => {}
+                        }
+                    }
+                    let _ = (control_id, target_id);
+                    // `ir_operation` is still required to bind, but nothing is
+                    // pushed for it: the loop below would push whatever this
+                    // arm produced, and the decomposition pushed its own ops.
+                    continue;
+                }
                 CircuitOp::Channel { channel, target } => {
                     validate_channel(operation_index, channel)?;
                     IrOperation::Channel {

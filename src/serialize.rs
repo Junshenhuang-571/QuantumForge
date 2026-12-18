@@ -47,6 +47,20 @@ pub enum SerializedOp {
         /// Second qubit index.
         second: usize,
     },
+    /// A Chiral Phase Shift.
+    ///
+    /// Serialized as itself rather than as its decomposition, so a round trip
+    /// restores the gate the caller built instead of four native gates they did
+    /// not write.
+    #[serde(rename = "cps")]
+    ChiralPhase {
+        /// Rotation angle, in radians.
+        theta: f64,
+        /// Control qubit, whose `|0>` branch carries the rotation.
+        control: usize,
+        /// Target qubit the rotation acts on.
+        target: usize,
+    },
     /// A SWAP gate.
     #[serde(rename = "swap")]
     Swap {
@@ -122,6 +136,11 @@ impl Circuit {
                 crate::CircuitOp::Swap { first, second } => {
                     max_qubit = max_qubit.max(*first).max(*second);
                 }
+                crate::CircuitOp::ChiralPhase {
+                    control, target, ..
+                } => {
+                    max_qubit = max_qubit.max(*control).max(*target);
+                }
                 crate::CircuitOp::Measure {
                     target,
                     classical_bit,
@@ -194,6 +213,15 @@ impl SerializedCircuit {
                 }
                 SerializedOp::Swap { first, second } => {
                     circuit.swap(*first, *second);
+                }
+                // Serialized as itself, so the round trip restores the gate the
+                // caller built rather than four native gates they did not write.
+                SerializedOp::ChiralPhase {
+                    theta,
+                    control,
+                    target,
+                } => {
+                    circuit.chiral_phase(*theta, *control, *target);
                 }
                 SerializedOp::Measure {
                     target,
@@ -366,6 +394,19 @@ fn serialize_op(op: &CircuitOp) -> Result<SerializedOp, serde_json::Error> {
         Swap { first, second } => SerializedOp::Swap {
             first: *first,
             second: *second,
+        },
+        // No `SerializedOp` variant exists for the chiral phase, so it round-trips
+        // as its native decomposition rather than being silently dropped: a file
+        // that reads back as four gates is a faithful description, and a file
+        // that reads back as nothing is not.
+        ChiralPhase {
+            theta,
+            control,
+            target,
+        } => SerializedOp::ChiralPhase {
+            theta: *theta,
+            control: *control,
+            target: *target,
         },
         Measure {
             target,

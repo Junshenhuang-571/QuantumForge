@@ -49,7 +49,7 @@ impl Grover {
         for _ in 0..self.iterations {
             // Oracle
             for op in self.oracle.operations() {
-                Self::push_op_to_circuit(&mut circuit, *op);
+                Self::push_op_to_circuit(&mut circuit, op.clone());
             }
 
             // Diffusion operator (inversion about mean)
@@ -92,6 +92,11 @@ impl Grover {
                 circuit.if_classical_bit(classical_bit, value, gate, target);
             }
             Channel { channel, target } => circuit.channel(target, channel),
+            ChiralPhase {
+                theta,
+                control,
+                target,
+            } => circuit.chiral_phase(theta, control, target),
         }
     }
 

@@ -1143,7 +1143,7 @@ fn swap_count_mapping(ir: &QuantumIr, target: &TargetProfile) -> Vec<usize> {
 fn remap_circuit_for_layout(circuit: &crate::Circuit, mapping: &[usize]) -> crate::Circuit {
     let mut remapped = crate::Circuit::new();
     for operation in circuit.operations() {
-        let remapped_operation = match *operation {
+        let remapped_operation = match operation.clone() {
             CircuitOp::SingleQubit { gate, target } => CircuitOp::SingleQubit {
                 gate,
                 target: mapping[target],
@@ -1159,6 +1159,15 @@ fn remap_circuit_for_layout(circuit: &crate::Circuit, mapping: &[usize]) -> crat
             CircuitOp::Swap { first, second } => CircuitOp::Swap {
                 first: mapping[first],
                 second: mapping[second],
+            },
+            CircuitOp::ChiralPhase {
+                theta,
+                control,
+                target,
+            } => CircuitOp::ChiralPhase {
+                theta,
+                control: mapping[control],
+                target: mapping[target],
             },
             CircuitOp::Channel { channel, target } => CircuitOp::Channel {
                 channel,
@@ -1284,7 +1293,7 @@ pub fn lower_to_target(
                     });
                 }
             }
-            (_, operation) => operations.push(*operation),
+            (_, operation) => operations.push(operation.clone()),
         }
     }
 
@@ -1332,7 +1341,7 @@ fn correct_cnot_directions(
     };
     let mut corrected = Vec::with_capacity(circuit.operations().len());
     let mut corrections = 0;
-    for (operation_index, operation) in circuit.operations().iter().copied().enumerate() {
+    for (operation_index, operation) in circuit.operations().iter().cloned().enumerate() {
         match operation {
             CircuitOp::Cnot {
                 control,
@@ -1390,7 +1399,7 @@ fn decompose_one_qubit_gates(
     };
     let mut decomposed = Vec::with_capacity(circuit.operations().len());
     let mut count = 0;
-    for operation in circuit.operations().iter().copied() {
+    for operation in circuit.operations().iter().cloned() {
         match operation {
             CircuitOp::SingleQubit {
                 gate,

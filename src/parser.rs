@@ -208,6 +208,26 @@ impl CircuitParser<'_> {
                     _ => circuit.swap(first, second),
                 }
             }
+            // `CPS[angle, control, target]` — the Chiral Phase Shift.
+            "CPS" | "ChiralPhase" => {
+                let theta = self.read_real()?;
+                self.comma()?;
+                let control = self.read_index()?;
+                self.comma()?;
+                let target = self.read_index()?;
+                self.close_operation()?;
+                // Same check the other two-qubit operations get: a gate
+                // conditioned on two qubits that are the same qubit is not a
+                // conditional gate, and accepting it would silently build a
+                // different circuit from the one written.
+                if control == target {
+                    return Err(ParseError::new(
+                        head.offset,
+                        "CPS requires distinct control and target qubits",
+                    ));
+                }
+                circuit.chiral_phase(theta, control, target);
+            }
             "Measure" => {
                 let target = self.read_index()?;
                 self.comma()?;

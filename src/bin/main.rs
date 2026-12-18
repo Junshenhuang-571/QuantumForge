@@ -298,6 +298,11 @@ fn run_optimize(args: &[String]) {
                 | quantumforge::CircuitOp::ConditionalSingleQubit { target, .. } => {
                     (*target >= qubits).then_some(*target)
                 }
+                quantumforge::CircuitOp::ChiralPhase {
+                    control, target, ..
+                } => [*control, *target]
+                    .into_iter()
+                    .find(|qubit| *qubit >= qubits),
                 quantumforge::CircuitOp::Cnot { control, target } => [*control, *target]
                     .into_iter()
                     .find(|qubit| *qubit >= qubits),
@@ -1588,6 +1593,22 @@ fn validate_device_target(circuit: &Circuit, target: &DeviceTarget) -> Result<()
                     ));
                 }
             }
+            // No device has a chiral-phase primitive, so its native
+            // requirements are what a target must support: two CNOTs and two
+            // Rz gates. Requiring a native name that does not exist would make
+            // every target reject a gate it can actually run.
+            quantumforge::CircuitOp::ChiralPhase {
+                control, target, ..
+            } => {
+                require("cx")?;
+                require("rz")?;
+                if !has_edge(*control, *target) {
+                    return Err(format!(
+                        "device target operation {index}: chiral phase operands \
+                         ({control}, {target}) are not connected"
+                    ));
+                }
+            }
             quantumforge::CircuitOp::Measure { .. } => require("measure")?,
             quantumforge::CircuitOp::ConditionalSingleQubit { gate, .. } => {
                 require("conditional")?;
@@ -1609,7 +1630,7 @@ fn correct_cnot_directions(circuit: &mut Circuit, target: &DeviceTarget) -> Resu
     };
     let mut corrected = Vec::with_capacity(circuit.operations().len());
     let mut corrections = 0;
-    for (index, operation) in circuit.operations().iter().copied().enumerate() {
+    for (index, operation) in circuit.operations().iter().cloned().enumerate() {
         match operation {
             quantumforge::CircuitOp::Cnot {
                 control,

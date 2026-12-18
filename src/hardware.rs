@@ -724,6 +724,33 @@ pub mod transpile {
                         "qubits": [first, second],
                     }));
                 }
+                // A Chiral Phase Shift has no primitive name on any backend, so
+                // it is exported as its native decomposition rather than
+                // dropped: the four gates it expands to, in application order.
+                CircuitOp::ChiralPhase {
+                    theta,
+                    control,
+                    target,
+                } => {
+                    for native in crate::chiral_phase_decomposition(*theta, *control, *target) {
+                        match native {
+                            crate::CircuitOp::Cnot { control, target } => {
+                                gates.push(serde_json::json!({
+                                    "name": "cx",
+                                    "qubits": [control, target],
+                                }));
+                            }
+                            crate::CircuitOp::SingleQubit { gate, target } => {
+                                gates.push(serde_json::json!({
+                                    "name": gate.to_string().to_lowercase(),
+                                    "qubits": [target],
+                                    "params": gate.params(),
+                                }));
+                            }
+                            _ => {}
+                        }
+                    }
+                }
                 CircuitOp::Measure {
                     target,
                     classical_bit,
@@ -789,6 +816,25 @@ pub mod transpile {
                 }
                 CircuitOp::Swap { first, second } => {
                     lines.push(format!("    SWAP {first} {second}"));
+                }
+                // Quil has no chiral-phase primitive either, so it also gets the
+                // native decomposition.
+                CircuitOp::ChiralPhase {
+                    theta,
+                    control,
+                    target,
+                } => {
+                    for native in crate::chiral_phase_decomposition(*theta, *control, *target) {
+                        match native {
+                            crate::CircuitOp::Cnot { control, target } => {
+                                lines.push(format!("    CNOT {control} {target}"));
+                            }
+                            crate::CircuitOp::SingleQubit { gate, target } => {
+                                lines.push(format!("    {} {target}", gate_to_quil(gate)));
+                            }
+                            _ => {}
+                        }
+                    }
                 }
                 CircuitOp::Measure {
                     target,

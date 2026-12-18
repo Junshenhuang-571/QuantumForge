@@ -100,6 +100,11 @@ impl<'a> QasmExporter<'a> {
                 crate::CircuitOp::Swap { first, second } => {
                     max_qubit = max_qubit.max(*first).max(*second);
                 }
+                crate::CircuitOp::ChiralPhase {
+                    control, target, ..
+                } => {
+                    max_qubit = max_qubit.max(*control).max(*target);
+                }
                 crate::CircuitOp::Measure {
                     target,
                     classical_bit,
@@ -197,6 +202,29 @@ impl<'a> QasmExporter<'a> {
                 // primitive. Some OpenQASM 2 parsers do not load `swap` from
                 // qelib1.inc even though it is a common circuit operation.
                 Some(format!("cx {f}, {s};\ncx {s}, {f};\ncx {f}, {s};"))
+            }
+            // OpenQASM has no chiral-phase primitive, but it has `rz` and `cx`,
+            // so the gate is emitted as its native decomposition. Returning
+            // `None` here would silently drop it from a file that claims to
+            // describe the circuit.
+            ChiralPhase {
+                theta,
+                control,
+                target,
+            } => {
+                let c = self.format_qubit(*control)?;
+                let t = self.format_qubit(*target)?;
+                let mut out = String::new();
+                for native in crate::chiral_phase_decomposition(*theta, *control, *target) {
+                    match native {
+                        crate::CircuitOp::Cnot { .. } => out.push_str(&format!("cx {c}, {t};\n")),
+                        crate::CircuitOp::SingleQubit { gate, .. } => {
+                            out.push_str(&format!("{} {t};\n", self.gate_to_qasm(gate)?));
+                        }
+                        _ => {}
+                    }
+                }
+                Some(out.trim_end().to_owned())
             }
             Measure {
                 target,

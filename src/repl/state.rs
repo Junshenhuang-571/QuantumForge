@@ -783,6 +783,27 @@ impl Session {
                 CircuitOp::Cnot { control, target } => pc.cnot(*control, *target),
                 CircuitOp::Cz { first, second } => pc.cz(*first, *second),
                 CircuitOp::Swap { first, second } => pc.swap(*first, *second),
+                // A chiral phase is a fixed two-qubit gate, so it goes through
+                // its native decomposition: the rotation is not a free
+                // parameter to differentiate, but the CNOTs it needs are part of
+                // the circuit and must not vanish from it.
+                CircuitOp::ChiralPhase {
+                    theta,
+                    control,
+                    target,
+                } => {
+                    for native in crate::chiral_phase_decomposition(*theta, *control, *target) {
+                        match native {
+                            crate::CircuitOp::Cnot { control, target } => {
+                                pc.cnot(control, target);
+                            }
+                            crate::CircuitOp::SingleQubit { gate, target } => {
+                                pc.push(gate, target);
+                            }
+                            _ => {}
+                        }
+                    }
+                }
                 // Channels are not differentiable via adjoint; carry as fixed.
                 CircuitOp::Channel { .. }
                 | CircuitOp::Measure { .. }
@@ -3540,6 +3561,9 @@ fn op_qubits(op: &CircuitOp) -> Vec<usize> {
         CircuitOp::Cz { first, second } | CircuitOp::Swap { first, second } => {
             vec![*first, *second]
         }
+        CircuitOp::ChiralPhase {
+            control, target, ..
+        } => vec![*control, *target],
     }
 }
 
@@ -3551,6 +3575,11 @@ fn op_name(op: &CircuitOp) -> String {
         CircuitOp::Cnot { control, target } => format!("CNOT[{control},{target}]"),
         CircuitOp::Cz { first, second } => format!("CZ[{first},{second}]"),
         CircuitOp::Swap { first, second } => format!("SWAP[{first},{second}]"),
+        CircuitOp::ChiralPhase {
+            theta,
+            control,
+            target,
+        } => format!("CPS[{theta:.3},{control}->{target}]"),
         CircuitOp::Measure {
             target,
             classical_bit,
@@ -3569,7 +3598,7 @@ fn group_by_layer(layer_of: &[usize], ops: &[CircuitOp]) -> Vec<Vec<CircuitOp>> 
     let depth = layer_of.iter().copied().max().map_or(0, |m| m + 1);
     let mut layers: Vec<Vec<CircuitOp>> = vec![Vec::new(); depth];
     for (op, &layer) in ops.iter().zip(layer_of) {
-        layers[layer].push(*op);
+        layers[layer].push(op.clone());
     }
     layers
 }
@@ -3615,7 +3644,7 @@ fn merge_diagonal_runs(ops: &[CircuitOp]) -> (Vec<CircuitOp>, usize) {
             });
             continue;
         }
-        out.push(*op);
+        out.push(op.clone());
     }
     let count = out.len();
     (out, count)

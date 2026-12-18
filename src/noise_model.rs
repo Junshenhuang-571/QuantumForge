@@ -241,7 +241,7 @@ impl ThermalGateNoiseModel {
         let mut noisy = Circuit::new();
         let mut summary = NoiseApplicationSummary::default();
         for operation in circuit.operations() {
-            noisy.operations.push(*operation);
+            noisy.operations.push(operation.clone());
             let (qubits, duration): (Vec<usize>, f64) = match *operation {
                 CircuitOp::SingleQubit { target, .. }
                 | CircuitOp::ConditionalSingleQubit { target, .. } => {
@@ -253,6 +253,12 @@ impl ThermalGateNoiseModel {
                 CircuitOp::Cz { first, second } | CircuitOp::Swap { first, second } => {
                     (vec![first, second], self.two_qubit_gate_time)
                 }
+                // A chiral phase is a two-qubit gate, and it costs four native
+                // gates on hardware, so it is timed as a two-qubit gate rather
+                // than approximated as one.
+                CircuitOp::ChiralPhase {
+                    control, target, ..
+                } => (vec![control, target], self.two_qubit_gate_time),
                 CircuitOp::Channel { .. } | CircuitOp::Measure { .. } => continue,
             };
 
@@ -322,7 +328,7 @@ impl ThermalGateNoiseModel {
             std::collections::HashMap::new();
         for (index, operation) in operations.iter().enumerate() {
             let timing = timings[index];
-            for bit in operation_classical_bits(*operation) {
+            for bit in operation_classical_bits(operation.clone()) {
                 if let Some(&(previous_end, previous_index)) = last_on_classical.get(&bit)
                     && timing.start < previous_end
                 {
@@ -342,7 +348,7 @@ impl ThermalGateNoiseModel {
             std::collections::HashMap::new();
         for (index, operation) in operations.iter().enumerate() {
             let timing = timings[index];
-            for qubit in operation_qubits(*operation) {
+            for qubit in operation_qubits(operation.clone()) {
                 if let Some(&(previous_end, previous_index)) = last_on_qubit.get(&qubit)
                     && timing.start < previous_end
                 {
@@ -369,16 +375,16 @@ impl ThermalGateNoiseModel {
             .fold(0.0_f64, f64::max);
         let qubit_count = operations
             .iter()
-            .flat_map(|operation| operation_qubits(*operation))
+            .flat_map(|operation| operation_qubits(operation.clone()))
             .max()
             .map_or(0, |qubit| qubit + 1);
         let mut events: Vec<(f64, u8, usize, CircuitOp)> = Vec::new();
         let mut summary = NoiseApplicationSummary::default();
 
-        for (index, operation) in operations.iter().copied().enumerate() {
+        for (index, operation) in operations.iter().cloned().enumerate() {
             let timing = timings[index];
-            events.push((timing.start, 1, index, operation));
-            let qubits = operation_qubits(operation);
+            events.push((timing.start, 1, index, operation.clone()));
+            let qubits = operation_qubits(operation.clone());
             if qubits.is_empty() || timing.duration == 0.0 {
                 continue;
             }
@@ -527,6 +533,9 @@ fn operation_qubits(operation: CircuitOp) -> Vec<usize> {
         CircuitOp::Cz { first, second } | CircuitOp::Swap { first, second } => {
             vec![first, second]
         }
+        CircuitOp::ChiralPhase {
+            control, target, ..
+        } => vec![control, target],
     }
 }
 
