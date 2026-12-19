@@ -4,23 +4,41 @@
 
 ### Added
 
+- **Small dense complex linear algebra for synthesis.** `linalg` provides the
+  pieces the isometry lowering needs and nothing more: an exact `SU(2)` complex
+  Givens rotation, its `Rz-Ry-Rz` Euler angles, a one-bit `ascending_path`
+  router for the `m`-cube, Gram-Schmidt column completion, and a Walsh-expansion
+  diagonal `Rz` layer builder. Each is verified by reconstruction in the
+  module's own tests, and the reduction of a unitary to a diagonal is checked
+  entrywise against its input rather than by a fidelity sample.
 - **A state-preparation isometry gate.** `CircuitOp::Isometry` carries a
   validated matrix `V: C^{2^n} -> C^{2^m}` (`V^dagger V = I`, checked at
   construction and again when a saved circuit is reloaded) and acts as one
   compiler node, so `prepare_state(psi, qubits)` loads a classical vector into a
-  register without the caller writing the gate sequence. `n = 0` lowers through
-  `isometry::isometry_decomposition` to multiplexed `Ry`/`Rz` with a CNOT ladder
-  (measured cost `2^(m+2) - 4m - 4` CNOTs: 4 at m = 2, 228 at m = 6); multi-input
-  isometries simulate exactly but are rejected by the lowering and the IR rather
-  than approximated, since a faithful description cannot drop the gate. Wired
-  through the paths that silently lose unknown operations: `run`/`run_density`/
-  `run_shots`, JSON (`"type": "isometry"`), QASM/Qiskit/Quil export,
+  register without the caller writing the gate sequence. Both shapes lower to
+  `Ry`/`Rz`/`CNOT` through `isometry::isometry_decomposition`: `n = 0` through
+  the multiplexed merge synthesis (measured cost `2^(m+2) - 4m - 4` CNOTs: 4 at
+  m = 2, 228 at m = 6), and general `n >= 1` by completing `V` to a unitary and
+  stripping it back with two-level `SU(2)` rotations. The general route needs no
+  cosine-sine decomposition, because every block is special unitary and so
+  creates no slot-dependent global phase for one to absorb. Wired through the
+  paths that silently lose unknown operations: `run`/`run_density`/`run_shots`,
+  JSON (`"type": "isometry"`), QASM/Qiskit/Quil export,
   `QuantumIr::from_circuit`, `CircuitCostProfile::isometry_gates`, the thermal
   noise timing, the REPL (`Prepare[n,q..,amp..]`, `draw`, `circuit`, `layers`),
   and the layout remap. The synthesis pins relative phases but leaves one global
   phase free, so it is verified against the exact matrix action entrywise after
   phase alignment, not by fidelity alone. `docs/wiki/State-Preparation.md` and
   `examples/state_preparation.rs`.
+
+### Fixed
+
+- **Isometry device-target connectivity checked only consecutive pairs.** The
+  first cut of the `cx`/`cz` edge requirement walked `qubits.windows(2)`, but a
+  multiplexed rotation couples its target to *every* control, so a circuit needs
+  all pairs connected. A linear topology would have accepted a three-qubit
+  state preparation that cannot actually be routed; the check is now all
+  pairs.
 
 ## [0.3.1] - 2026-12-14
 

@@ -19,18 +19,16 @@ qubit 0 is the least significant bit.
 
 - `n = 0` is state preparation: the column is `psi` itself, and the node has a
   decomposition.
-- `n >= 1` is a genuine multi-input isometry. It simulates exactly on every
-  path, but its general lowering needs a cosine-sine decomposition (and hence
-  a complex SVD) that this crate does not have, so `isometry_decomposition`
-  returns an error rather than emitting a circuit that would not implement `V`.
-  The IR pipeline rejects it with `IrValidationError::IsometryNotLowerable`.
+- `n >= 1` is a genuine multi-input isometry: `V` reads an input register and
+  writes a wider output. It lowers too, through the completion route described
+  under "General `n -> m`" below.
 
 Construction validates, it does not repair: `Isometry::new` checks the shape
 and the orthonormality of the columns, and `Isometry::from_state` checks
 normalization. A hand-edited JSON file cannot smuggle in a non-isometry,
 because deserialization rebuilds through the same check.
 
-## The lowering
+## The lowering: state preparation (`n = 0`)
 
 The synthesis merges `psi` down to `|0...0>` one local bit at a time, from the
 high bit down, and then reads the gate list backwards with negated angles.
@@ -106,6 +104,31 @@ accepted spellings. Rejected at parse time: zero or more than 12 qubits,
 repeated qubits, an amplitude count that does not match `2^n`, and
 unnormalized amplitudes.
 
+## The lowering: general `n -> m`
+
+A multi-input isometry is lowered without a cosine-sine decomposition:
+
+1. `linalg::complete_to_unitary` extends `V`'s orthonormal columns to a full
+   `2^m` unitary `U`. A circuit for `U` agrees with `V` on the ancilla-`|0>`
+   input subspace, which is the only region the gate is defined on, so the
+   completion's behavior elsewhere is unreachable.
+2. `linalg::reduce_unitary` strips `U` to a diagonal with two-level `SU(2)`
+   Givens rotations. Each elimination routes between rows that differ in
+   exactly one bit (via `linalg::ascending_path`), which is what lets every
+   block be written as uniformly controlled rotations on one qubit.
+3. Each block `B = Rz(phi) Ry(theta) Rz(lambda)` comes from
+   `linalg::su2_zyz`, expanded through the same multiplexors as above; the
+   residual diagonal goes through `linalg::diagonal_rz_layers`.
+
+Why no SVD is needed: every two-level block is special unitary (determinant
+one), so no slot-dependent global phase ever appears for a cosine-sine
+decomposition to absorb — the single unfixed phase is global over the whole
+register, and it is the same one the `n = 0` route leaves free. The
+elimination's correctness is checked where it is easy to lie: `reduce_unitary`
+reconstructs its input entrywise from the blocks and the diagonal in
+`linalg`'s own tests, and the full circuit is compared against the exact matrix
+action in `tests/isometry.rs`.
+
 ## Where it is wired
 
 The node is a first-class `CircuitOp`, so it survives the paths that silently
@@ -115,8 +138,7 @@ drop unknown operations:
 - **Serialization**: JSON stores the matrix (`"type": "isometry"`) rather than
   the expansion, so a round trip restores the gate the caller built.
 - **Exports**: QASM, Qiskit JSON and Quil emit the decomposition, since no
-  backend has an isometry primitive. QASM emits a loud comment for the
-  multi-input case instead of dropping it.
+  backend has an isometry primitive.
 - **Compiler**: `QuantumIr::from_circuit` lowers it to `Gate`/`Cnot` operations.
 - **Costing**: `CircuitCostProfile::isometry_gates` counts them; depth treats
   the node as one layer across its whole register; the thermal noise model
@@ -126,9 +148,11 @@ drop unknown operations:
 
 ## Limits
 
-- Multi-input isometries do not lower (see above).
 - The ancilla must be empty. An isometry has nowhere to send population that
   already sits on an output-only branch, so that is an error rather than a
   silent projection.
 - The matrix is dense, so `m` is bounded by memory the way every dense path in
   this crate is; the parser caps `Prepare` at 12 qubits.
+- The decomposition optimizes correctness, not gate count: the completion is
+  the first spanning set that survives Gram-Schmidt, so a `U` closer to the
+  identity may use more two-level blocks than strictly necessary.

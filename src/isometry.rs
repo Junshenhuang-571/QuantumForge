@@ -7,12 +7,14 @@
 //! the design notes ask for.
 //!
 //! The gate is carried through the compiler as a single [`CircuitOp::Isometry`]
-//! node. `isometry_decomposition` lowers the state-preparation case
-//! (`n = 0`) to `Ry`/`Rz`/`CNOT` by the multiplexed merge synthesis in
-//! `prepare_state_ops`. Multi-input isometries (`n >= 1`) are represented and
-//! simulated exactly, but their general synthesis needs a cosine-sine
-//! decomposition (and therefore a complex SVD) this crate does not have yet, so
-//! lowering them returns an error rather than a silently wrong circuit.
+//! node, and `isometry_decomposition` lowers it to `Ry`/`Rz`/`CNOT` for every
+//! shape. The state-preparation case (`n = 0`) uses the multiplexed merge
+//! synthesis in `prepare_state_ops`; a general `n >= 1` isometry has its
+//! orthonormal columns completed to a full unitary, which
+//! `linalg::reduce_unitary` then strips to a diagonal with `SU(2)` two-level
+//! blocks. Neither route needs a cosine-sine decomposition: because every
+//! two-level block is special unitary, no slot-dependent global phase is ever
+//! created, so a single overall phase is all that remains unfixed.
 //!
 //! The synthesis is verified numerically against the exact matrix action. The
 //! two paths are independent — the interpreter multiplies by `V`, the
@@ -458,13 +460,82 @@ pub fn prepare_state_ops(psi: &[Complex64], qubits: &[usize]) -> Vec<CircuitOp> 
         .collect()
 }
 
+/// Emits one `SU(2)` two-level block as three multiplexed rotations.
+///
+/// The block acts on the two local basis states whose `m`-bit patterns are
+/// `block.p` and `block.q`; they differ only in bit `b`, which the isometry maps
+/// to qubit `qubits[b]`, so the block is a rotation on that qubit selected by the
+/// shared control pattern `block.slot()`. Every other control pattern gets angle
+/// zero and so contributes the identity, which is exactly what makes a two-level
+/// block a uniformly controlled rotation.
+///
+/// `block` is expected to already be the adjoint the circuit must apply.
+fn emit_two_level(circuit: &mut Circuit, qubits: &[usize], block: &crate::linalg::TwoLevel) {
+    let m = qubits.len();
+    let b = block.target_bit();
+    let controls: Vec<usize> = (0..m).filter(|&k| k != b).map(|k| qubits[k]).collect();
+    let slots = 1usize << (m - 1);
+    let slot = block.slot();
+    let (phi, theta, lambda) = crate::linalg::su2_zyz(block.a, block.b);
+    let at_slot = |angle: f64| -> Vec<f64> {
+        let mut angles = vec![0.0_f64; slots];
+        angles[slot] = angle;
+        angles
+    };
+    // Operator order Rz(phi) Ry(theta) Rz(lambda) means lambda meets the ket
+    // first.
+    mux_rz(circuit, qubits[b], &controls, &at_slot(lambda));
+    mux_ry(circuit, qubits[b], &controls, &at_slot(theta));
+    mux_rz(circuit, qubits[b], &controls, &at_slot(phi));
+}
+
+/// Lowers a general isometry `V: C^{2^n} -> C^{2^m}` to native gates.
+///
+/// `V`'s orthonormal columns are completed to a full `2^m` unitary `U`; a circuit
+/// for `U` therefore agrees with `V` on the ancilla-`|0>` input subspace, which is
+/// the only region the gate is defined on. `reduce_unitary` strips `U` back to a
+/// diagonal with `SU(2)` two-level blocks, so
+///
+/// ```text
+///   U = B_1^dag B_2^dag ... B_k^dag D
+/// ```
+///
+/// and the circuit applies `D` first, then `B_k^dag` down to `B_1^dag`. The
+/// constant Walsh coefficient that `diagonal_rz_layers` drops is one global phase
+/// over the whole register, so the circuit realizes `V` up to that global phase,
+/// exactly as the state-preparation case does.
+fn decompose_general(iso: &Isometry, qubits: &[usize]) -> Vec<CircuitOp> {
+    let m = iso.output_qubits();
+    let n = iso.input_qubits();
+    let dim = 1usize << m;
+    let columns: Vec<Vec<Complex64>> = (0..(1usize << n)).map(|k| iso.column(k)).collect();
+    let unitary = crate::linalg::complete_to_unitary(&columns, dim);
+    let reduction = crate::linalg::reduce_unitary(&unitary);
+
+    let mut circuit = Circuit::new();
+    // The diagonal first: it is the rightmost factor of U, so it meets the ket
+    // before any block does.
+    let thetas: Vec<f64> = reduction
+        .diagonal
+        .iter()
+        .map(|phase| phase.im.atan2(phase.re))
+        .collect();
+    for (j, controls, angles) in crate::linalg::diagonal_rz_layers(&thetas, m) {
+        let control_qubits: Vec<usize> = controls.iter().map(|&k| qubits[k]).collect();
+        mux_rz(&mut circuit, qubits[j], &control_qubits, &angles);
+    }
+    for block in reduction.blocks.iter().rev() {
+        emit_two_level(&mut circuit, qubits, &block.adjoint());
+    }
+    circuit.operations().to_vec()
+}
+
 /// Lowers an isometry to native gates.
 ///
-/// State-preparation isometries (`input_qubits() == 0`) decompose to
-/// `Ry`/`Rz`/`CNOT` via [`prepare_state_ops`]. Multi-input isometries are
-/// simulated exactly by every interpreter path but their general synthesis
-/// requires a cosine-sine decomposition, so this errors rather than emitting a
-/// circuit that would not implement `V`.
+/// Both shapes decompose to `Ry`/`Rz`/`CNOT`: `n = 0` state preparation through
+/// the merge synthesis in `prepare_state_ops`, general `n >= 1` through the
+/// completion-plus-elimination route in `decompose_general`. Either way the
+/// circuit reproduces the gate up to one global phase.
 pub fn isometry_decomposition(
     iso: &Isometry,
     qubits: &[usize],
@@ -480,11 +551,7 @@ pub fn isometry_decomposition(
         let psi = iso.column(0);
         Ok(prepare_state_ops(&psi, qubits))
     } else {
-        Err(QuantumError::UnsupportedOperation(
-            "multi-input isometry lowering needs a cosine-sine decomposition, \
-             which is not implemented; the gate still simulates exactly"
-                .to_owned(),
-        ))
+        Ok(decompose_general(iso, qubits))
     }
 }
 
@@ -649,17 +716,99 @@ mod tests {
         assert!(Isometry::new(vec![o, z, z, o], 2, 2).is_ok());
     }
 
+    /// A general `n -> m` isometry must lower to a gate sequence that matches
+    /// the exact matrix action on its whole input subspace, entrywise and up to
+    /// one global phase.
+    ///
+    /// `n = 1, m = 2` here: qubit 0 is the input, qubit 1 the ancilla. The
+    /// embedding maps both input basis states to entangled outputs, so a
+    /// decomposition that got the control routing wrong shows up as a phase or
+    /// amplitude error at more than one index rather than hiding behind a single
+    /// basis state.
     #[test]
-    fn multi_input_isometry_lowers_only_when_told() {
-        let o = Complex64::ONE;
-        let z = Complex64::ZERO;
-        // V: C^2 -> C^4 embedding |0> -> |00>, |1> -> |11>.
-        let v = vec![o, z, z, z, z, z, z, o];
-        let iso = Isometry::new(v, 4, 2).expect("orthonormal columns");
-        let err = isometry_decomposition(&iso, &[0, 1]).unwrap_err();
-        assert!(
-            err.to_string().contains("cosine-sine"),
-            "unexpected error: {err}"
-        );
+    fn multi_input_isometry_lowers_to_the_exact_action() {
+        let s = std::f64::consts::FRAC_1_SQRT_2;
+        // V columns: |0_in> -> (|00>+|11>)/sqrt2, |1_in> -> (|00>-|11>)/sqrt2.
+        // Both are orthonormal, so V^dagger V = I.
+        let entries = vec![
+            Complex64::new(s, 0.0),
+            Complex64::new(s, 0.0),
+            Complex64::ZERO,
+            Complex64::ZERO,
+            Complex64::ZERO,
+            Complex64::ZERO,
+            Complex64::new(s, 0.0),
+            Complex64::new(-s, 0.0),
+        ];
+        let iso = Isometry::new(entries, 4, 2).expect("orthonormal columns");
+        let qubits = [0usize, 1];
+
+        // Feed it a general input on qubit 0, ancilla |1>... no: ancilla must be
+        // |0>, so the input is (alpha|0> + beta|1>) on qubit 0, tensor |0> on q1.
+        for (alpha, beta) in [
+            (Complex64::ONE, Complex64::ZERO),
+            (Complex64::ZERO, Complex64::ONE),
+            (Complex64::new(s, 0.0), Complex64::new(0.0, s)),
+        ] {
+            let mut start = StateVector::zero(2).unwrap();
+            start.amplitudes_mut()[0] = alpha; // |00>: q0=0
+            start.amplitudes_mut()[1] = beta; // |10>: q0=1 (low bit)
+
+            let mut exact_circuit = Circuit::new();
+            exact_circuit.isometry(iso.clone(), &qubits);
+            let exact = exact_circuit.run(start.clone()).unwrap();
+
+            let native = isometry_decomposition(&iso, &qubits).expect("now lowers");
+            let mut lowered_circuit = Circuit::new();
+            for op in native {
+                lowered_circuit.operations_mut().push(op);
+            }
+            let lowered = lowered_circuit.run(start).unwrap();
+
+            // Align the global phase on the largest amplitude of the exact run.
+            let pivot = (0..4)
+                .max_by(|a, b| {
+                    exact.amplitudes()[*a]
+                        .norm_sqr()
+                        .partial_cmp(&exact.amplitudes()[*b].norm_sqr())
+                        .unwrap()
+                })
+                .unwrap();
+            let phase = exact.amplitudes()[pivot] * lowered.amplitudes()[pivot].conj()
+                / lowered.amplitudes()[pivot].norm_sqr();
+            for k in 0..4 {
+                let diff = (phase * lowered.amplitudes()[k] - exact.amplitudes()[k]).abs();
+                assert!(
+                    diff < 1e-9,
+                    "input ({alpha:?}, {beta:?}) index {k}: |diff| = {diff}"
+                );
+            }
+        }
+    }
+
+    /// The completed-unitary route must preserve the ancilla-|0> guarantee:
+    /// feeding the isometry a state with ancilla population is still an error,
+    /// not something the completion quietly absorbs.
+    #[test]
+    fn multi_input_isometry_still_rejects_an_occupied_ancilla() {
+        let s = std::f64::consts::FRAC_1_SQRT_2;
+        let entries = vec![
+            Complex64::new(s, 0.0),
+            Complex64::ZERO,
+            Complex64::ZERO,
+            Complex64::new(s, 0.0),
+            Complex64::ZERO,
+            Complex64::new(s, 0.0),
+            Complex64::new(s, 0.0),
+            Complex64::ZERO,
+        ];
+        let iso = Isometry::new(entries, 4, 2).expect("orthonormal columns");
+        let mut circuit = Circuit::new();
+        circuit.push(Gate::X, 1); // ancilla q1 = 1
+        circuit.isometry(iso, &[0, 1]);
+        let err = circuit
+            .run(StateVector::zero(2).unwrap())
+            .expect_err("ancilla occupied");
+        assert!(err.to_string().contains("ancilla"), "unexpected: {err}");
     }
 }

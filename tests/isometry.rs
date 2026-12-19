@@ -314,32 +314,130 @@ fn deserialization_revalidates_the_matrix() {
     );
 }
 
-/// The lowering pass rejects a multi-input isometry instead of approximating it.
+/// A general `n -> m` isometry now lowers, and the lowering must match the
+/// exact matrix action on every input basis column up to one global phase.
 #[test]
-fn multi_input_isometries_are_rejected_by_the_lowering() {
-    let o = Complex64::ONE;
-    let z = Complex64::ZERO;
-    // V: C^2 -> C^4 with |0> -> |00> and |1> -> |11>.
-    let v = vec![o, z, z, z, z, z, z, o];
+fn multi_input_isometries_lower_to_the_exact_action() {
+    let s = std::f64::consts::FRAC_1_SQRT_2;
+    // V: C^2 -> C^4. Input is qubit 0, ancilla qubit 1 (must start |0>).
+    // Column 0 = (|00> + |11>)/sqrt2, column 1 = (|00> - |11>)/sqrt2.
+    let v = vec![
+        Complex64::new(s, 0.0),
+        Complex64::new(s, 0.0),
+        Complex64::ZERO,
+        Complex64::ZERO,
+        Complex64::ZERO,
+        Complex64::ZERO,
+        Complex64::new(s, 0.0),
+        Complex64::new(-s, 0.0),
+    ];
     let iso = Isometry::new(v, 4, 2).expect("orthonormal columns");
-    let err = quantumforge::isometry::isometry_decomposition(&iso, &[0, 1]).unwrap_err();
+    let qubits = [0usize, 1];
+    let native = quantumforge::isometry::isometry_decomposition(&iso, &qubits)
+        .expect("multi-input now lowers");
     assert!(
-        err.to_string().contains("cosine-sine"),
-        "unexpected error: {err}"
+        native.iter().any(|op| matches!(op, CircuitOp::Cnot { .. })),
+        "a general isometry with entangling columns needs at least one CNOT"
     );
 
-    // The IR pipeline rejects it too, with a named reason rather than a panic.
+    // Compare each input basis state's image, entrywise, against the exact
+    // action. Local index = q0 + 2*q1, so the input |k> is global index k.
+    for input in 0..2usize {
+        let mut start = StateVector::zero(2).unwrap();
+        if input != 0 {
+            start.amplitudes_mut()[0] = Complex64::ZERO;
+        }
+        start.amplitudes_mut()[input] = Complex64::ONE;
+
+        let mut exact = Circuit::new();
+        exact.isometry(iso.clone(), &qubits);
+        let exact = exact.run(start.clone()).unwrap();
+
+        let mut lowered = Circuit::new();
+        for op in native.clone() {
+            lowered.operations_mut().push(op);
+        }
+        let lowered = lowered.run(start).unwrap();
+
+        let pivot = (0..4)
+            .max_by(|a, b| {
+                exact.amplitudes()[*a]
+                    .norm_sqr()
+                    .partial_cmp(&exact.amplitudes()[*b].norm_sqr())
+                    .unwrap()
+            })
+            .unwrap();
+        let phase = exact.amplitudes()[pivot] * lowered.amplitudes()[pivot].conj()
+            / lowered.amplitudes()[pivot].norm_sqr();
+        for k in 0..4 {
+            let diff = (phase * lowered.amplitudes()[k] - exact.amplitudes()[k]).abs();
+            assert!(diff < 1e-9, "input |{input}> index {k}: |diff| = {diff}");
+        }
+    }
+
+    // The IR pipeline accepts the lowered form: from_circuit now runs
+    // isometry_decomposition on it, so it must build without an error.
     let mut circuit = Circuit::new();
-    circuit.isometry(iso, &[0, 1]);
+    circuit.isometry(iso.clone(), &qubits);
     let ir = quantumforge::quantum_ir::QuantumIr::from_circuit(&circuit, 2, 0);
-    let err = ir.expect_err("the IR must reject an unlowerable isometry");
-    assert!(
-        matches!(
-            err,
-            quantumforge::quantum_ir::IrValidationError::IsometryNotLowerable { .. }
-        ),
-        "unexpected IR error: {err:?}"
-    );
+    assert!(ir.is_ok(), "the IR rejected a lowerable isometry: {ir:?}");
+}
+
+/// A unitary is an `n = m` isometry, so it must lower too, and the lowering
+/// must reproduce the unitary's own matrix columns exactly up to a phase.
+#[test]
+fn a_unitary_lowers_to_itself() {
+    // A 4x4 unitary: H on the low qubit then CNOT, built by hand.
+    let mut circuit = Circuit::new();
+    circuit.push(Gate::H, 0);
+    circuit.cnot(0, 1);
+    let mut columns = Vec::new();
+    for input in 0..4usize {
+        let mut start = StateVector::zero(2).unwrap();
+        if input != 0 {
+            start.amplitudes_mut()[0] = Complex64::ZERO;
+        }
+        start.amplitudes_mut()[input] = Complex64::ONE;
+        columns.push(circuit.run(start).unwrap().amplitudes().to_vec());
+    }
+    let mut entries = Vec::new();
+    for row in 0..4 {
+        for column in &columns {
+            entries.push(column[row]);
+        }
+    }
+    let iso = Isometry::new(entries, 4, 4).expect("unitary columns");
+    let qubits = [0usize, 1];
+    let native =
+        quantumforge::isometry::isometry_decomposition(&iso, &qubits).expect("unitary lowers");
+
+    let mut lowered = Circuit::new();
+    for op in native {
+        lowered.operations_mut().push(op);
+    }
+    for input in 0..4usize {
+        let mut start = StateVector::zero(2).unwrap();
+        if input != 0 {
+            start.amplitudes_mut()[0] = Complex64::ZERO;
+        }
+        start.amplitudes_mut()[input] = Complex64::ONE;
+        let want = circuit.run(start.clone()).unwrap();
+        let got = lowered.run(start).unwrap();
+        let pivot = (0..4)
+            .max_by(|a, b| {
+                want.amplitudes()[*a]
+                    .norm_sqr()
+                    .partial_cmp(&want.amplitudes()[*b].norm_sqr())
+                    .unwrap()
+            })
+            .unwrap();
+        let phase = want.amplitudes()[pivot] * got.amplitudes()[pivot].conj()
+            / got.amplitudes()[pivot].norm_sqr();
+        for k in 0..4 {
+            let diff = (phase * got.amplitudes()[k] - want.amplitudes()[k]).abs();
+            assert!(diff < 1e-9, "input |{input}> index {k}: |diff| = {diff}");
+        }
+    }
 }
 
 /// An isometry whose ancilla already holds population has nowhere to send it,

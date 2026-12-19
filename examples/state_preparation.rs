@@ -5,18 +5,20 @@
 //! multiplexed `Ry`/`Rz` with a CNOT ladder. Run it with
 //! `cargo run --example state_preparation`.
 //!
-//! Four sections, each asserting a value derived from the gate's definition
+//! Five sections, each asserting a value derived from the gate's definition
 //! rather than read off the output:
 //!
 //! 1. The black box: the exact matrix action prepares `psi`, and the lowered
-//!    gate sequence reproduces it amplitude for amplitude.
-//! 2. Cost: the CNOT count of the decomposition grows as `(m-1) 2^{m-1}`,
+//!    gate sequence reproduces it up to one global phase.
+//! 2. Cost: the CNOT count of the decomposition grows as `2^(m+2) - 4m - 4`,
 //!    which is the "massive depth of CNOTs" the high-level node hides.
 //! 3. Utilization (QML): a data vector becomes a quantum state, and a
 //!    kernel-style readout distinguishes two inputs by their overlap.
 //! 4. Utilization (chemistry-style ancilla): the isometry runs on
 //!    non-contiguous wires, so an encoded state can live inside a larger
 //!    register without SWAPs.
+//! 5. A genuine `n -> m` isometry (`n = 1`), checked against an encoding map
+//!    written out by hand rather than produced by the library.
 
 use quantumforge::isometry::{Isometry, isometry_decomposition};
 use quantumforge::{Circuit, Complex64, Gate, StateVector};
@@ -57,6 +59,7 @@ fn main() {
     the_lowering_cost();
     qml_data_loading();
     ancilla_wires();
+    a_general_isometry();
     println!("\nall sections agreed with their derived expectations");
 }
 
@@ -232,4 +235,93 @@ fn ancilla_wires() {
         worst < 1e-12,
         "the embedding placed the state on the wrong wires"
     );
+}
+
+/// Section 5: a genuine `n -> m` isometry, `n = 1`.
+///
+/// The gate encodes one logical qubit into two physical ones with an entangling
+/// map, `|0_L> = (|00> + |11>)/sqrt2` and `|1_L> = (|00> - |11>)/sqrt2`. These
+/// columns are orthonormal, so they define a valid isometry, and the closed
+/// form of its action on `alpha|0> + beta|1>` is
+///
+/// ```text
+///   ((alpha + beta)/sqrt2) |00> + ((alpha - beta)/sqrt2) |11>
+/// ```
+///
+/// which is written out by hand below rather than taken from the library. That
+/// is what makes this a check on the general lowering and not a restatement of
+/// it: the elimination that produced the gate list had to reproduce a phase map
+/// derived independently here.
+fn a_general_isometry() {
+    println!("\n== utilization: a 1 -> 2 encoding isometry ==");
+    let s = std::f64::consts::FRAC_1_SQRT_2;
+    // V^dagger V = I: both columns have norm 1 and are orthogonal.
+    let entries = vec![
+        Complex64::new(s, 0.0),
+        Complex64::new(s, 0.0),
+        Complex64::ZERO,
+        Complex64::ZERO,
+        Complex64::ZERO,
+        Complex64::ZERO,
+        Complex64::new(s, 0.0),
+        Complex64::new(-s, 0.0),
+    ];
+    let iso = Isometry::new(entries, 4, 2).expect("orthonormal columns");
+    let qubits = [0usize, 1];
+    let native = isometry_decomposition(&iso, &qubits).expect("general isometries lower");
+    let cnots = native
+        .iter()
+        .filter(|op| matches!(op, quantumforge::CircuitOp::Cnot { .. }))
+        .count();
+
+    // The map is entangling, so it cannot be two single-qubit rotations.
+    assert!(cnots > 0, "an entangling encoding lowered with no CNOTs");
+    println!(
+        "  the 1 -> 2 encoding lowers to {} gates, {cnots} of them CNOTs",
+        native.len()
+    );
+
+    let inputs = [
+        (Complex64::ONE, Complex64::ZERO),
+        (Complex64::ZERO, Complex64::ONE),
+        (Complex64::new(s, 0.0), Complex64::new(0.0, s)),
+    ];
+    for (alpha, beta) in inputs {
+        // Hand-written closed form, local index = q0 + 2*q1.
+        let mut want = [Complex64::ZERO; 4];
+        want[0] = (alpha + beta) * Complex64::new(s, 0.0);
+        want[3] = (alpha - beta) * Complex64::new(s, 0.0);
+
+        let mut lowered = Circuit::new();
+        for op in native.clone() {
+            lowered.operations_mut().push(op);
+        }
+        // The input state: alpha on |00>, beta on |10> (qubit 0 is the low bit),
+        // with the ancilla wire q1 at |0> throughout.
+        let mut start = StateVector::zero(2).unwrap();
+        start.amplitudes_mut()[0] = alpha;
+        start.amplitudes_mut()[1] = beta;
+        let got = lowered.run(start).expect("runs");
+
+        // The lowering fixes relative phases and leaves one global phase free,
+        // so align before comparing.
+        let pivot = (0..4)
+            .max_by(|a, b| {
+                want[*a]
+                    .norm_sqr()
+                    .partial_cmp(&want[*b].norm_sqr())
+                    .unwrap()
+            })
+            .unwrap();
+        let phase =
+            want[pivot] * got.amplitudes()[pivot].conj() / got.amplitudes()[pivot].norm_sqr();
+        let worst = (0..4)
+            .map(|k| (phase * got.amplitudes()[k] - want[k]).abs())
+            .fold(0.0_f64, f64::max);
+        println!("  input a={alpha:?} b={beta:?}: max |diff| = {worst:.2e}");
+        assert!(
+            worst < 1e-9,
+            "the 1 -> 2 lowering missed the hand-written map"
+        );
+    }
 }

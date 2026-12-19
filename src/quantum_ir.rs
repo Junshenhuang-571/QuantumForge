@@ -231,12 +231,12 @@ impl QuantumIr {
                     ref iso,
                     ref qubits,
                 } => {
-                    // The IR has no isometry primitive. A state-preparation
-                    // isometry lowers to its multiplexed Ry/Rz/CNOT form here,
-                    // the same way the chiral phase does; a multi-input isometry
-                    // has no lowering yet and is rejected rather than silently
-                    // approximated, because an IR that claims to describe the
-                    // circuit must not drop the gate.
+                    // The IR has no isometry primitive, so every shape lowers
+                    // to its multiplexed Ry/Rz/CNOT form here, the same way the
+                    // chiral phase does. The error arm is a guard rather than a
+                    // routine path: an IR that claims to describe the circuit
+                    // must drop nothing, so a shape that could not be lowered
+                    // would have to be reported instead of silently approximated.
                     let native =
                         crate::isometry::isometry_decomposition(iso, qubits).map_err(|error| {
                             IrValidationError::IsometryNotLowerable {

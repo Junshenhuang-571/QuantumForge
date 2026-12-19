@@ -467,6 +467,8 @@ pub mod gradients;
 pub mod hardware;
 /// State-preparation isometries and their Ry/Rz/CNOT decomposition.
 pub mod isometry;
+/// Small dense complex linear algebra used by the synthesis passes.
+pub mod linalg;
 pub mod optimizer;
 #[cfg(feature = "pyo3")]
 pub mod python;
@@ -545,6 +547,12 @@ impl std::ops::Sub for Complex64 {
     type Output = Self;
     fn sub(self, rhs: Self) -> Self {
         Self::new(self.re - rhs.re, self.im - rhs.im)
+    }
+}
+impl std::ops::Neg for Complex64 {
+    type Output = Self;
+    fn neg(self) -> Self {
+        Self::new(-self.re, -self.im)
     }
 }
 impl std::ops::Mul for Complex64 {

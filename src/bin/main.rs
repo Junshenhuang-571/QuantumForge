@@ -1612,26 +1612,26 @@ fn validate_device_target(circuit: &Circuit, target: &DeviceTarget) -> Result<()
                     ));
                 }
             }
-            // A state-prep isometry lowers to multiplexed Ry/Rz with a CNOT
-            // ladder whose rungs are consecutive pairs of its qubit list, so
-            // those are the edges a target must actually provide.
+            // An isometry lowers to multiplexed Ry/Rz with CNOTs between the
+            // rotation target and each of its controls. Across the whole ladder
+            // every pair of the isometry's qubits is such a pair, so a device
+            // target must provide all of them, not just the consecutive ones.
+            // (This held for the n = 0 state-prep case too; checking only
+            // windows(2) accepted a linear topology a three-qubit preparation
+            // actually needs fully connected.)
             quantumforge::CircuitOp::Isometry { iso, qubits } => {
                 require("cx")?;
                 require("rz")?;
                 require("ry")?;
-                if iso.input_qubits() != 0 {
-                    return Err(format!(
-                        "device target operation {index}: multi-input isometries \
-                         cannot be lowered to native gates yet"
-                    ));
-                }
-                for pair in qubits.windows(2) {
-                    if !has_edge(pair[0], pair[1]) {
-                        return Err(format!(
-                            "device target operation {index}: isometry qubits \
-                             ({}, {}) are not connected",
-                            pair[0], pair[1]
-                        ));
+                let _ = iso;
+                for (position, &first) in qubits.iter().enumerate() {
+                    for &second in &qubits[position + 1..] {
+                        if !has_edge(first, second) {
+                            return Err(format!(
+                                "device target operation {index}: isometry qubits \
+                                 ({first}, {second}) are not connected"
+                            ));
+                        }
                     }
                 }
             }
