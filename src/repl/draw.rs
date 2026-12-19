@@ -224,6 +224,20 @@ fn gate_content(op: &CircuitOp) -> Vec<Content> {
             }
             content
         }
+        // One line per wire the isometry spans, so the box covers every rail it
+        // acts on. The label names the gate and its width, not the matrix.
+        CircuitOp::Isometry { iso, qubits } => qubits
+            .iter()
+            .enumerate()
+            .map(|(t, &q)| Content {
+                rail: wire_rail(q),
+                text: if t == 0 {
+                    format!("ISO {}q", iso.output_qubits())
+                } else {
+                    "│".to_owned()
+                },
+            })
+            .collect(),
         CircuitOp::Measure {
             target,
             classical_bit,
@@ -260,6 +274,11 @@ fn op_span(op: &CircuitOp) -> (usize, usize) {
         CircuitOp::ChiralPhase {
             control, target, ..
         } => ordered(*control, *target),
+        CircuitOp::Isometry { qubits, .. } => {
+            let lo = qubits.iter().copied().min().unwrap_or(0);
+            let hi = qubits.iter().copied().max().unwrap_or(0);
+            (lo, hi)
+        }
     }
 }
 

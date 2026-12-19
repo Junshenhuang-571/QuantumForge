@@ -465,6 +465,8 @@ pub mod algorithms_templates;
 pub mod compiler;
 pub mod gradients;
 pub mod hardware;
+/// State-preparation isometries and their Ry/Rz/CNOT decomposition.
+pub mod isometry;
 pub mod optimizer;
 #[cfg(feature = "pyo3")]
 pub mod python;
@@ -499,7 +501,7 @@ use std::fmt;
 
 /// A complex number with f64 real and imaginary parts.
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Complex64 {
     /// Real part.
     pub re: f64,
@@ -2493,6 +2495,19 @@ pub enum CircuitOp {
         /// The target qubit, which the rotation acts on.
         target: usize,
     },
+    /// A state-preparation isometry `V: C^{2^n} -> C^{2^m}`.
+    ///
+    /// The compiler treats this as a single node; `isometry::isometry_decomposition`
+    /// lowers the state-preparation case (`n = 0`) to `Ry`/`Rz`/`CNOT`. The
+    /// qubits it acts on are `qubits`, low bit first: the first `n` carry the
+    /// input register and the remaining `m - n` are ancilla that must start in
+    /// `|0>`. See `crate::isometry`.
+    Isometry {
+        /// The validated isometry matrix.
+        iso: crate::isometry::Isometry,
+        /// The qubits the isometry acts on, local bit `t` mapped to `qubits[t]`.
+        qubits: Vec<usize>,
+    },
     /// A noise channel applied to `target`.
     Channel {
         /// The noise channel to apply.
@@ -2762,6 +2777,27 @@ impl Circuit {
             target,
         });
     }
+    /// Appends a state-preparation isometry mapping `|0...0>` on `qubits` to
+    /// `psi` (up to a global phase).
+    ///
+    /// `psi` must be normalized and its length a power of two equal to
+    /// `2^qubits.len()`. Carried as one node; see [`crate::isometry`] for the
+    /// decomposition into `Ry`/`Rz`/`CNOT`.
+    pub fn prepare_state(&mut self, psi: &[Complex64], qubits: &[usize]) {
+        let iso = crate::isometry::Isometry::from_state(psi)
+            .expect("prepare_state: psi must be a normalized power-of-two vector");
+        self.operations.push(CircuitOp::Isometry {
+            iso,
+            qubits: qubits.to_vec(),
+        });
+    }
+    /// Appends a validated isometry acting on `qubits`.
+    pub fn isometry(&mut self, iso: crate::isometry::Isometry, qubits: &[usize]) {
+        self.operations.push(CircuitOp::Isometry {
+            iso,
+            qubits: qubits.to_vec(),
+        });
+    }
     /// Appends a noise channel on `target`.
     pub fn channel(&mut self, target: usize, channel: NoiseChannel) {
         self.operations.push(CircuitOp::Channel { channel, target });
@@ -2819,6 +2855,7 @@ impl Circuit {
                 CircuitOp::ChiralPhase {
                     control, target, ..
                 } => (*control).max(*target),
+                CircuitOp::Isometry { qubits, .. } => qubits.iter().copied().max().unwrap_or(0),
                 CircuitOp::Channel { target, .. } => *target,
                 CircuitOp::Measure { target, .. } => *target,
                 CircuitOp::ConditionalSingleQubit { target, .. } => *target,
@@ -2900,6 +2937,7 @@ impl Circuit {
                 CircuitOp::ChiralPhase {
                     control, target, ..
                 } => (*control).max(*target),
+                CircuitOp::Isometry { qubits, .. } => qubits.iter().copied().max().unwrap_or(0),
                 CircuitOp::Channel { target, .. } => *target,
                 CircuitOp::Measure { target, .. } => *target,
                 CircuitOp::ConditionalSingleQubit { target, .. } => *target,
@@ -3006,6 +3044,11 @@ impl Circuit {
                 CircuitOp::Swap { first, second } => {
                     max_qubit = max_qubit.max(*first).max(*second);
                 }
+                CircuitOp::Isometry { qubits, .. } => {
+                    for &q in qubits {
+                        max_qubit = max_qubit.max(q);
+                    }
+                }
                 CircuitOp::Channel { target, .. } => max_qubit = max_qubit.max(*target),
                 CircuitOp::Measure { target, .. } => max_qubit = max_qubit.max(*target),
                 CircuitOp::ConditionalSingleQubit { target, .. } => {
@@ -3029,6 +3072,15 @@ impl Circuit {
                 CircuitOp::Measure { .. } | CircuitOp::ConditionalSingleQubit { .. } => {
                     return Err(QuantumError::OperationRequiresShotExecution);
                 }
+                // The isometry is simulated by its exact matrix action, not a
+                // decomposition: the lowering lives in
+                // `isometry::isometry_decomposition`, but the interpreter applies
+                // V directly, so a state-prep result does not depend on the
+                // multiplexor being correct.
+                CircuitOp::Isometry {
+                    ref iso,
+                    ref qubits,
+                } => crate::isometry::apply_isometry_to_state(&mut state, iso, qubits)?,
                 // The gate is simulated through its own native decomposition, so
                 // the simulated result is the hardware form by construction
                 // rather than a second opinion on the same maths.
@@ -3066,6 +3118,10 @@ impl Circuit {
                         apply_native_to_density(&native, &mut state)?;
                     }
                 }
+                CircuitOp::Isometry {
+                    ref iso,
+                    ref qubits,
+                } => crate::isometry::apply_isometry_to_density(&mut state, iso, qubits)?,
             }
         }
         Ok(state)
@@ -3174,6 +3230,10 @@ impl Circuit {
                             state.apply(gate, target)?;
                         }
                     }
+                    CircuitOp::Isometry {
+                        ref iso,
+                        ref qubits,
+                    } => crate::isometry::apply_isometry_to_state(&mut state, iso, qubits)?,
                 }
             }
             *counts.entry(classical).or_insert(0) += 1;

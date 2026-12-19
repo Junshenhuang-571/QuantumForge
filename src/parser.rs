@@ -4,7 +4,7 @@
 //! arithmetic, implicit multiplication, groups, and scalar function heads.
 
 use crate::analytic::{AnalyticError, ExactComplex, NamedConstant, Rational, ScalarExpr};
-use crate::{Circuit, Gate, NoiseChannel};
+use crate::{Circuit, Complex64, Gate, NoiseChannel};
 use std::collections::HashMap;
 use std::error::Error;
 use std::fmt;
@@ -228,6 +228,47 @@ impl CircuitParser<'_> {
                 }
                 circuit.chiral_phase(theta, control, target);
             }
+            // `Prepare[n, q0..q_{n-1}, amp0..amp_{2^n-1}]` — the state-preparation
+            // isometry. The qubit count is written first because the amplitude
+            // list is otherwise ambiguous: `Prepare[0.5,0.5]` could be two
+            // amplitudes on one qubit or a truncated four-amplitude list.
+            // Amplitudes are full scalar expressions, so `1/Sqrt[2]` and `I`
+            // work and the normalization is checked by Isometry::from_state
+            // rather than by a float sum here.
+            "Prepare" | "StatePrep" | "Isometry" => {
+                let count = self.read_index()?;
+                if count == 0 || count > 12 {
+                    return Err(ParseError::new(
+                        head.offset,
+                        "Prepare needs between 1 and 12 qubits",
+                    ));
+                }
+                let mut qubits = Vec::with_capacity(count);
+                for _ in 0..count {
+                    self.comma()?;
+                    qubits.push(self.read_index()?);
+                }
+                if qubits
+                    .iter()
+                    .collect::<std::collections::HashSet<_>>()
+                    .len()
+                    != count
+                {
+                    return Err(ParseError::new(
+                        head.offset,
+                        "Prepare requires distinct qubits",
+                    ));
+                }
+                let mut amplitudes = Vec::with_capacity(1usize << count);
+                for _ in 0..(1usize << count) {
+                    self.comma()?;
+                    amplitudes.push(self.read_complex()?);
+                }
+                self.close_operation()?;
+                let iso = crate::isometry::Isometry::from_state(&amplitudes)
+                    .map_err(|error| ParseError::new(head.offset, error.to_string()))?;
+                circuit.isometry(iso, &qubits);
+            }
             "Measure" => {
                 let target = self.read_index()?;
                 self.comma()?;
@@ -332,6 +373,27 @@ impl CircuitParser<'_> {
             ));
         }
         Ok(value.re)
+    }
+
+    /// Reads one amplitude as a complex number. `I`, `1/Sqrt[2]` and arithmetic
+    /// on them all work because the scalar evaluator is exact before the
+    /// conversion, so `Prepare[..., 1/Sqrt[2], 1/Sqrt[2]]` normalizes to 1
+    /// rather than to `0.7071^2 * 2 = 0.99996`.
+    fn read_complex(&mut self) -> Result<Complex64, ParseError> {
+        let offset = self
+            .peek_token()
+            .map_or(self.source.len(), |token| token.offset);
+        let expression = self.read_scalar()?;
+        let value = expression
+            .evaluate(&HashMap::new())
+            .map_err(|error| ParseError::new(offset, error.to_string()))?;
+        if !value.re.is_finite() || !value.im.is_finite() {
+            return Err(ParseError::new(
+                offset,
+                "amplitude must evaluate to finite numbers",
+            ));
+        }
+        Ok(Complex64::new(value.re, value.im))
     }
 
     fn read_scalar(&mut self) -> Result<ScalarExpr, ParseError> {

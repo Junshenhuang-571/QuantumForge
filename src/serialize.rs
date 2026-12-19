@@ -3,7 +3,7 @@
 //! Provides save/load functionality for circuits in multiple formats.
 
 use crate::quantum_ir::{IrOperation, IrValidationError, QuantumIr};
-use crate::{Circuit, CircuitOp, Gate};
+use crate::{Circuit, CircuitOp, Complex64, Gate};
 use serde::{Deserialize, Serialize};
 
 /// Serialized circuit format (JSON-compatible).
@@ -101,6 +101,23 @@ pub enum SerializedOp {
         /// Channel parameters such as probabilities.
         params: Vec<f64>,
     },
+    /// A state-preparation isometry.
+    ///
+    /// Serialized as its matrix rather than its decomposition, so a round trip
+    /// restores the exact isometry the caller built. Rebuilding re-runs the
+    /// orthonormality check, so a hand-edited file cannot smuggle in a
+    /// non-isometry.
+    #[serde(rename = "isometry")]
+    Isometry {
+        /// Input qubit count `n`.
+        input_qubits: usize,
+        /// Output qubit count `m`.
+        output_qubits: usize,
+        /// Qubits the isometry acts on, local bit `t` mapped to `qubits[t]`.
+        qubits: Vec<usize>,
+        /// Row-major entries, `2^output_qubits` rows by `2^input_qubits` columns.
+        entries: Vec<Complex64>,
+    },
 }
 
 impl Circuit {
@@ -140,6 +157,11 @@ impl Circuit {
                     control, target, ..
                 } => {
                     max_qubit = max_qubit.max(*control).max(*target);
+                }
+                crate::CircuitOp::Isometry { qubits, .. } => {
+                    for &q in qubits {
+                        max_qubit = max_qubit.max(q);
+                    }
                 }
                 crate::CircuitOp::Measure {
                     target,
@@ -222,6 +244,20 @@ impl SerializedCircuit {
                     target,
                 } => {
                     circuit.chiral_phase(*theta, *control, *target);
+                }
+                SerializedOp::Isometry {
+                    input_qubits,
+                    output_qubits,
+                    qubits,
+                    entries,
+                } => {
+                    let iso = crate::isometry::Isometry::new(
+                        entries.clone(),
+                        1usize << output_qubits,
+                        1usize << input_qubits,
+                    )
+                    .map_err(|error| invalid_serialized_data(error.to_string()))?;
+                    circuit.isometry(iso, qubits);
                 }
                 SerializedOp::Measure {
                     target,
@@ -407,6 +443,12 @@ fn serialize_op(op: &CircuitOp) -> Result<SerializedOp, serde_json::Error> {
             theta: *theta,
             control: *control,
             target: *target,
+        },
+        Isometry { iso, qubits } => SerializedOp::Isometry {
+            input_qubits: iso.input_qubits(),
+            output_qubits: iso.output_qubits(),
+            qubits: qubits.clone(),
+            entries: iso.entries().to_vec(),
         },
         Measure {
             target,

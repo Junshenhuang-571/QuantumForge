@@ -97,6 +97,7 @@ impl Grover {
                 control,
                 target,
             } => circuit.chiral_phase(theta, control, target),
+            Isometry { iso, qubits } => circuit.isometry(iso, &qubits),
         }
     }
 

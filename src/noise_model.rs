@@ -259,6 +259,16 @@ impl ThermalGateNoiseModel {
                 CircuitOp::ChiralPhase {
                     control, target, ..
                 } => (vec![control, target], self.two_qubit_gate_time),
+                // An isometry is not a native gate: it lowers to a multiplexed
+                // Ry/Rz tree with a CNOT ladder, so its register is timed as a
+                // two-qubit gate per qubit it spans rather than as one op.
+                CircuitOp::Isometry {
+                    ref qubits,
+                    ref iso,
+                } => {
+                    let span = qubits.len().max(iso.output_qubits());
+                    (qubits.clone(), self.two_qubit_gate_time * span as f64)
+                }
                 CircuitOp::Channel { .. } | CircuitOp::Measure { .. } => continue,
             };
 
@@ -536,6 +546,7 @@ fn operation_qubits(operation: CircuitOp) -> Vec<usize> {
         CircuitOp::ChiralPhase {
             control, target, ..
         } => vec![control, target],
+        CircuitOp::Isometry { ref qubits, .. } => qubits.clone(),
     }
 }
 

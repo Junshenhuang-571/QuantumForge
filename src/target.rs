@@ -1169,6 +1169,10 @@ fn remap_circuit_for_layout(circuit: &crate::Circuit, mapping: &[usize]) -> crat
                 control: mapping[control],
                 target: mapping[target],
             },
+            CircuitOp::Isometry { iso, qubits } => CircuitOp::Isometry {
+                iso,
+                qubits: qubits.iter().map(|&q| mapping[q]).collect(),
+            },
             CircuitOp::Channel { channel, target } => CircuitOp::Channel {
                 channel,
                 target: mapping[target],

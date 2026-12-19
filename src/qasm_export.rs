@@ -105,6 +105,11 @@ impl<'a> QasmExporter<'a> {
                 } => {
                     max_qubit = max_qubit.max(*control).max(*target);
                 }
+                crate::CircuitOp::Isometry { qubits, .. } => {
+                    for &q in qubits {
+                        max_qubit = max_qubit.max(q);
+                    }
+                }
                 crate::CircuitOp::Measure {
                     target,
                     classical_bit,
@@ -225,6 +230,34 @@ impl<'a> QasmExporter<'a> {
                     }
                 }
                 Some(out.trim_end().to_owned())
+            }
+            // OpenQASM has no isometry primitive, but the state-preparation
+            // case lowers to `rz`/`ry`/`cx`, all of which qelib1.inc provides.
+            // A multi-input isometry has no lowering yet, and returning `None`
+            // would silently drop it from a file that claims to describe the
+            // circuit, so it is emitted as a comment that fails loudly at the
+            // parser instead.
+            Isometry { iso, qubits } => {
+                match crate::isometry::isometry_decomposition(iso, qubits) {
+                    Ok(native) => {
+                        let mut out = String::new();
+                        for op in native {
+                            if let Some(line) = self.export_op(&op) {
+                                out.push_str(&line);
+                                out.push('\n');
+                            }
+                        }
+                        Some(out.trim_end().to_owned())
+                    }
+                    Err(_) => Some(format!(
+                        "// ISOMETRY({}) CANNOT BE LOWERED TO NATIVE GATES",
+                        qubits
+                            .iter()
+                            .map(usize::to_string)
+                            .collect::<Vec<_>>()
+                            .join(",")
+                    )),
+                }
             }
             Measure {
                 target,

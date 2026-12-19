@@ -40,6 +40,10 @@ fn remap_circuit(circuit: &Circuit, mapping: &[usize]) -> Circuit {
                 control: mapping[control],
                 target: mapping[target],
             },
+            CircuitOp::Isometry { iso, qubits } => CircuitOp::Isometry {
+                iso,
+                qubits: qubits.iter().map(|&q| mapping[q]).collect(),
+            },
             CircuitOp::Channel { channel, target } => CircuitOp::Channel {
                 channel,
                 target: mapping[target],

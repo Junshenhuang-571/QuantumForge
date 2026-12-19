@@ -227,6 +227,54 @@ impl QuantumIr {
                     // arm produced, and the decomposition pushed its own ops.
                     continue;
                 }
+                CircuitOp::Isometry {
+                    ref iso,
+                    ref qubits,
+                } => {
+                    // The IR has no isometry primitive. A state-preparation
+                    // isometry lowers to its multiplexed Ry/Rz/CNOT form here,
+                    // the same way the chiral phase does; a multi-input isometry
+                    // has no lowering yet and is rejected rather than silently
+                    // approximated, because an IR that claims to describe the
+                    // circuit must not drop the gate.
+                    let native =
+                        crate::isometry::isometry_decomposition(iso, qubits).map_err(|error| {
+                            IrValidationError::IsometryNotLowerable {
+                                operation_index,
+                                input_qubits: iso.input_qubits(),
+                                reason: error.to_string(),
+                            }
+                        })?;
+                    for &q in qubits {
+                        if q >= num_qubits {
+                            return Err(IrValidationError::IsometryQubitsInvalid {
+                                operation_index,
+                                reason: format!(
+                                    "qubit {q} is outside the {num_qubits}-qubit register"
+                                ),
+                            });
+                        }
+                    }
+                    for op in native {
+                        match op {
+                            crate::CircuitOp::Cnot { control, target } => {
+                                operations.push(IrOperation::Cnot {
+                                    control: qubit(control)?,
+                                    target: qubit(target)?,
+                                });
+                            }
+                            crate::CircuitOp::SingleQubit { gate, target } => {
+                                validate_gate(operation_index, gate)?;
+                                operations.push(IrOperation::Gate {
+                                    gate,
+                                    target: qubit(target)?,
+                                });
+                            }
+                            _ => {}
+                        }
+                    }
+                    continue;
+                }
                 CircuitOp::Channel { channel, target } => {
                     validate_channel(operation_index, channel)?;
                     IrOperation::Channel {
@@ -628,6 +676,22 @@ pub enum IrValidationError {
         /// Invalid condition value.
         value: u8,
     },
+    /// An isometry cannot be lowered to native operations.
+    IsometryNotLowerable {
+        /// Operation position in the input circuit.
+        operation_index: usize,
+        /// Input qubit count of the isometry.
+        input_qubits: usize,
+        /// Why the lowering failed.
+        reason: String,
+    },
+    /// An isometry lists a qubit outside the declared register, or repeats one.
+    IsometryQubitsInvalid {
+        /// Operation position in the input circuit.
+        operation_index: usize,
+        /// Description of the problem.
+        reason: String,
+    },
 }
 
 impl fmt::Display for IrValidationError {
@@ -678,6 +742,21 @@ impl fmt::Display for IrValidationError {
             } => write!(
                 f,
                 "operation {operation_index} has classical condition value {value}; expected 0 or 1"
+            ),
+            Self::IsometryNotLowerable {
+                operation_index,
+                input_qubits,
+                reason,
+            } => write!(
+                f,
+                "operation {operation_index} is a {input_qubits}-input isometry that cannot be lowered to native operations: {reason}"
+            ),
+            Self::IsometryQubitsInvalid {
+                operation_index,
+                reason,
+            } => write!(
+                f,
+                "operation {operation_index} has invalid isometry qubits: {reason}"
             ),
         }
     }

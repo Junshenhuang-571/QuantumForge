@@ -135,6 +135,20 @@ pub fn circuit_depth(circuit: &Circuit) -> usize {
                 qubit_depth.insert(*second, d);
                 max_depth = max_depth.max(d);
             }
+            // An isometry is one logical operation across its whole register,
+            // so every qubit it touches advances to the same depth.
+            CircuitOp::Isometry { qubits, .. } => {
+                let d = qubits
+                    .iter()
+                    .map(|q| qubit_depth.get(q).copied().unwrap_or(0))
+                    .max()
+                    .unwrap_or(0)
+                    + 1;
+                for q in qubits {
+                    qubit_depth.insert(*q, d);
+                }
+                max_depth = max_depth.max(d);
+            }
             CircuitOp::Measure {
                 target,
                 classical_bit,
@@ -190,6 +204,8 @@ pub struct CircuitCostProfile {
     pub channels: usize,
     /// Count of Chiral Phase Shift operations.
     pub chiral_phase_gates: usize,
+    /// Count of state-preparation isometry operations.
+    pub isometry_gates: usize,
     /// Logical circuit depth from qubit/classical dependencies.
     pub depth: usize,
     /// Number of qubits in the circuit.
@@ -280,6 +296,7 @@ impl CircuitCostProfile {
                 CircuitOp::Cnot { .. } => profile.cnot_gates += 1,
                 CircuitOp::Cz { .. } => profile.cz_gates += 1,
                 CircuitOp::ChiralPhase { .. } => profile.chiral_phase_gates += 1,
+                CircuitOp::Isometry { .. } => profile.isometry_gates += 1,
                 CircuitOp::Swap { .. } => profile.swap_gates += 1,
                 CircuitOp::Measure { .. } => profile.measurements += 1,
                 CircuitOp::ConditionalSingleQubit { .. } => profile.conditional_gates += 1,
@@ -1777,6 +1794,11 @@ pub fn try_route_to_hardware(
             } => {
                 check_qubit(*control)?;
                 check_qubit(*target)?;
+            }
+            CircuitOp::Isometry { qubits, .. } => {
+                for &q in qubits {
+                    check_qubit(q)?;
+                }
             }
         }
     }

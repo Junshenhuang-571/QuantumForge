@@ -724,6 +724,33 @@ pub mod transpile {
                         "qubits": [first, second],
                     }));
                 }
+                // An isometry has no backend primitive either, so it exports as
+                // its native decomposition. A multi-input isometry has no
+                // decomposition yet and is skipped rather than mis-exported; the
+                // IR layer rejects those, so this path is not silently reachable
+                // through a compiled pipeline.
+                CircuitOp::Isometry { iso, qubits } => {
+                    if let Ok(native) = crate::isometry::isometry_decomposition(iso, qubits) {
+                        for op in native {
+                            match op {
+                                CircuitOp::Cnot { control, target } => {
+                                    gates.push(serde_json::json!({
+                                        "name": "cx",
+                                        "qubits": [control, target],
+                                    }));
+                                }
+                                CircuitOp::SingleQubit { gate, target } => {
+                                    gates.push(serde_json::json!({
+                                        "name": gate.to_string().to_lowercase(),
+                                        "qubits": [target],
+                                        "params": gate.params(),
+                                    }));
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                }
                 // A Chiral Phase Shift has no primitive name on any backend, so
                 // it is exported as its native decomposition rather than
                 // dropped: the four gates it expands to, in application order.
@@ -816,6 +843,23 @@ pub mod transpile {
                 }
                 CircuitOp::Swap { first, second } => {
                     lines.push(format!("    SWAP {first} {second}"));
+                }
+                // Quil has no isometry primitive, so it gets the same native
+                // decomposition as the other backends.
+                CircuitOp::Isometry { iso, qubits } => {
+                    if let Ok(native) = crate::isometry::isometry_decomposition(iso, qubits) {
+                        for op in native {
+                            match op {
+                                CircuitOp::Cnot { control, target } => {
+                                    lines.push(format!("    CNOT {control} {target}"));
+                                }
+                                CircuitOp::SingleQubit { gate, target } => {
+                                    lines.push(format!("    {} {target}", gate_to_quil(gate)));
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
                 }
                 // Quil has no chiral-phase primitive either, so it also gets the
                 // native decomposition.

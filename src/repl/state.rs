@@ -805,6 +805,24 @@ impl Session {
                     }
                 }
                 // Channels are not differentiable via adjoint; carry as fixed.
+                // An isometry is likewise a fixed matrix with no free angle to
+                // differentiate, and its CNOT ladder must not vanish from the
+                // parameterized circuit, so it is carried through lowered.
+                CircuitOp::Isometry { iso, qubits } => {
+                    if let Ok(native) = crate::isometry::isometry_decomposition(iso, qubits) {
+                        for op in native {
+                            match op {
+                                crate::CircuitOp::Cnot { control, target } => {
+                                    pc.cnot(control, target);
+                                }
+                                crate::CircuitOp::SingleQubit { gate, target } => {
+                                    pc.push(gate, target);
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                }
                 CircuitOp::Channel { .. }
                 | CircuitOp::Measure { .. }
                 | CircuitOp::ConditionalSingleQubit { .. } => {}
@@ -3564,6 +3582,7 @@ fn op_qubits(op: &CircuitOp) -> Vec<usize> {
         CircuitOp::ChiralPhase {
             control, target, ..
         } => vec![*control, *target],
+        CircuitOp::Isometry { qubits, .. } => qubits.clone(),
     }
 }
 
@@ -3580,6 +3599,15 @@ fn op_name(op: &CircuitOp) -> String {
             control,
             target,
         } => format!("CPS[{theta:.3},{control}->{target}]"),
+        CircuitOp::Isometry { iso, qubits } => format!(
+            "ISO[{}q,{}]",
+            iso.output_qubits(),
+            qubits
+                .iter()
+                .map(usize::to_string)
+                .collect::<Vec<_>>()
+                .join(",")
+        ),
         CircuitOp::Measure {
             target,
             classical_bit,

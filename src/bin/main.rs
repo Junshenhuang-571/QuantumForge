@@ -310,6 +310,9 @@ fn run_optimize(args: &[String]) {
                 | quantumforge::CircuitOp::Swap { first, second } => {
                     [*first, *second].into_iter().find(|qubit| *qubit >= qubits)
                 }
+                quantumforge::CircuitOp::Isometry { qubits: wires, .. } => {
+                    wires.iter().copied().find(|qubit| *qubit >= qubits)
+                }
             };
             if let Some(qubit) = out_of_range {
                 return Err(format!(
@@ -1607,6 +1610,29 @@ fn validate_device_target(circuit: &Circuit, target: &DeviceTarget) -> Result<()
                         "device target operation {index}: chiral phase operands \
                          ({control}, {target}) are not connected"
                     ));
+                }
+            }
+            // A state-prep isometry lowers to multiplexed Ry/Rz with a CNOT
+            // ladder whose rungs are consecutive pairs of its qubit list, so
+            // those are the edges a target must actually provide.
+            quantumforge::CircuitOp::Isometry { iso, qubits } => {
+                require("cx")?;
+                require("rz")?;
+                require("ry")?;
+                if iso.input_qubits() != 0 {
+                    return Err(format!(
+                        "device target operation {index}: multi-input isometries \
+                         cannot be lowered to native gates yet"
+                    ));
+                }
+                for pair in qubits.windows(2) {
+                    if !has_edge(pair[0], pair[1]) {
+                        return Err(format!(
+                            "device target operation {index}: isometry qubits \
+                             ({}, {}) are not connected",
+                            pair[0], pair[1]
+                        ));
+                    }
                 }
             }
             quantumforge::CircuitOp::Measure { .. } => require("measure")?,

@@ -1,5 +1,27 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- **A state-preparation isometry gate.** `CircuitOp::Isometry` carries a
+  validated matrix `V: C^{2^n} -> C^{2^m}` (`V^dagger V = I`, checked at
+  construction and again when a saved circuit is reloaded) and acts as one
+  compiler node, so `prepare_state(psi, qubits)` loads a classical vector into a
+  register without the caller writing the gate sequence. `n = 0` lowers through
+  `isometry::isometry_decomposition` to multiplexed `Ry`/`Rz` with a CNOT ladder
+  (measured cost `2^(m+2) - 4m - 4` CNOTs: 4 at m = 2, 228 at m = 6); multi-input
+  isometries simulate exactly but are rejected by the lowering and the IR rather
+  than approximated, since a faithful description cannot drop the gate. Wired
+  through the paths that silently lose unknown operations: `run`/`run_density`/
+  `run_shots`, JSON (`"type": "isometry"`), QASM/Qiskit/Quil export,
+  `QuantumIr::from_circuit`, `CircuitCostProfile::isometry_gates`, the thermal
+  noise timing, the REPL (`Prepare[n,q..,amp..]`, `draw`, `circuit`, `layers`),
+  and the layout remap. The synthesis pins relative phases but leaves one global
+  phase free, so it is verified against the exact matrix action entrywise after
+  phase alignment, not by fidelity alone. `docs/wiki/State-Preparation.md` and
+  `examples/state_preparation.rs`.
+
 ## [0.3.1] - 2026-12-14
 
 ### Fixed
