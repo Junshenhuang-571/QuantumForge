@@ -750,8 +750,12 @@ fn solve_dense(matrix: &[Vec<f64>], rhs: &[f64]) -> Option<Vec<f64>> {
             if factor == 0.0 {
                 continue;
             }
-            for k in column..n {
-                a[row][k] -= factor * a[column][k];
+            let (rows_before, rows_from_current) = a.split_at_mut(row);
+            for (value, pivot_value) in rows_from_current[0][column..n]
+                .iter_mut()
+                .zip(&rows_before[column][column..n])
+            {
+                *value -= factor * pivot_value;
             }
             b[row] -= factor * b[column];
         }
@@ -1618,10 +1622,11 @@ impl FokkerPlanck2D {
                 row[0] = row[1];
                 row[self.grid_size - 1] = row[self.grid_size - 2];
             }
-            for i in 0..self.grid_size {
-                new_pdf[0][i] = new_pdf[1][i];
-                new_pdf[self.grid_size - 1][i] = new_pdf[self.grid_size - 2][i];
-            }
+            let first_row = new_pdf[1].clone();
+            new_pdf[0] = first_row;
+            let last = self.grid_size - 1;
+            let last_row = new_pdf[last - 1].clone();
+            new_pdf[last] = last_row;
 
             // The forbidden chamber z₁ < z₂ (i < j) is never integrated above;
             // clear it explicitly so a custom initial condition cannot leak

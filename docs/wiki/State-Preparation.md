@@ -104,6 +104,26 @@ accepted spellings. Rejected at parse time: zero or more than 12 qubits,
 repeated qubits, an amplitude count that does not match `2^n`, and
 unnormalized amplitudes.
 
+## Quantum controls and classical feed-forward
+
+`Circuit::controlled(gate, control, target)` adds the coherent controlled
+unitary
+
+```
+|0><0| ⊗ I + |1><1| ⊗ gate
+```
+
+as one two-qubit `Isometry` node. For example, `controlled(Gate::H, 0, 1)` is a
+controlled-H gate, and `controlled(Gate::X, c, t)` is equivalent to `cnot(c,
+t)`. The compiler can lower it through the same exact isometry synthesis, and
+the simulator applies its 4×4 matrix directly. This works for the full `Gate`
+set, including parameterized rotations.
+
+This is different from measurement feed-forward. `if_classical_bit(bit, 1,
+gate, target)` applies a gate based on a recorded classical measurement result;
+it does not create a coherent control qubit. The distinction matters for
+teleportation corrections and for circuits that must preserve superposition.
+
 ## The lowering: general `n -> m`
 
 A multi-input isometry is lowered without a cosine-sine decomposition:

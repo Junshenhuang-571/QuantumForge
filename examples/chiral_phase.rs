@@ -62,13 +62,15 @@ fn reduced_qubit0(psi: &[Complex64]) -> [[Complex64; 2]; 2] {
 
 /// Trace of rho squared: 1 for a pure state, below 1 exactly when entangled.
 fn purity(rho: &[[Complex64; 2]; 2]) -> f64 {
-    let mut trace = 0.0_f64;
-    for a in 0..2 {
-        for b in 0..2 {
-            trace += (rho[a][b] * rho[b][a]).re;
-        }
-    }
-    trace
+    rho.iter()
+        .enumerate()
+        .map(|(a, row)| {
+            row.iter()
+                .enumerate()
+                .map(|(b, value)| (*value * rho[b][a]).re)
+                .sum::<f64>()
+        })
+        .sum()
 }
 
 fn main() {

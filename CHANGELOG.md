@@ -4,6 +4,11 @@
 
 ### Added
 
+- **Coherent controlled one-qubit gates.** `Circuit::controlled(gate, control,
+  target)` adds the quantum-controlled unitary as a validated two-qubit
+  isometry node. It supports fixed gates and rotations, preserves superposition,
+  and lowers through the existing exact isometry synthesis. It is explicitly
+  distinct from measurement-conditioned `if_classical_bit` feed-forward.
 - **Small dense complex linear algebra for synthesis.** `linalg` provides the
   pieces the isometry lowering needs and nothing more: an exact `SU(2)` complex
   Givens rotation, its `Rz-Ry-Rz` Euler angles, a one-bit `ascending_path`

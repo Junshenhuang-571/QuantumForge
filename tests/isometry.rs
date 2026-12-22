@@ -105,6 +105,75 @@ fn the_decomposition_uses_only_native_gates() {
     }
 }
 
+#[test]
+fn coherent_control_is_a_two_qubit_isometry_and_lowers_to_cnot() {
+    for (control, target) in [(0, 1), (1, 0)] {
+        let mut controlled = Circuit::new();
+        controlled.push(Gate::H, control);
+        controlled.controlled(Gate::X, control, target).unwrap();
+        assert!(matches!(
+            controlled.operations()[1],
+            CircuitOp::Isometry { .. }
+        ));
+
+        let mut cnot = Circuit::new();
+        cnot.push(Gate::H, control);
+        cnot.cnot(control, target);
+        let expected = cnot.run(StateVector::zero(2).unwrap()).unwrap();
+        let actual = controlled.run(StateVector::zero(2).unwrap()).unwrap();
+        assert_eq!(actual.amplitudes(), expected.amplitudes());
+
+        let CircuitOp::Isometry { iso, qubits } = &controlled.operations()[1] else {
+            unreachable!()
+        };
+        let native = quantumforge::isometry::isometry_decomposition(iso, qubits).unwrap();
+        let mut lowered = Circuit::new();
+        lowered.push(Gate::H, control);
+        for op in native {
+            lowered.operations_mut().push(op);
+        }
+        let lowered = lowered.run(StateVector::zero(2).unwrap()).unwrap();
+        let fidelity = overlap(lowered.amplitudes(), expected.amplitudes()).powi(2);
+        assert!(
+            (fidelity - 1.0).abs() < 1e-9,
+            "control {control}, target {target}: fidelity {fidelity}; lowered {:?}, expected {:?}",
+            lowered.amplitudes(),
+            expected.amplitudes()
+        );
+    }
+}
+
+#[test]
+fn controlled_h_preserves_coherence_and_only_rotates_the_one_branch() {
+    let s = std::f64::consts::FRAC_1_SQRT_2;
+    let mut circuit = Circuit::new();
+    circuit.push(Gate::H, 0);
+    circuit.controlled(Gate::H, 0, 1).unwrap();
+    let state = circuit.run(StateVector::zero(2).unwrap()).unwrap();
+    let want = [
+        Complex64::new(s, 0.0),
+        Complex64::new(0.5, 0.0),
+        Complex64::ZERO,
+        Complex64::new(0.5, 0.0),
+    ];
+    assert!(
+        state
+            .amplitudes()
+            .iter()
+            .zip(want)
+            .all(|(got, expected)| (*got - expected).abs() < 1e-10),
+        "controlled-H produced {:?}",
+        state.amplitudes()
+    );
+}
+
+#[test]
+fn coherent_control_rejects_using_one_wire_as_both_operands() {
+    let mut circuit = Circuit::new();
+    assert!(circuit.controlled(Gate::X, 2, 2).is_err());
+    assert!(circuit.operations().is_empty());
+}
+
 /// The qubits named by the isometry need not be contiguous. The synthesis works
 /// on the local index, so `Prepare` on wires 1 and 3 of a 4-qubit register
 /// places the state on those wires and leaves the others at `|0>`.

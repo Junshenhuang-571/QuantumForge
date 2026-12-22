@@ -2806,6 +2806,51 @@ impl Circuit {
             qubits: qubits.to_vec(),
         });
     }
+    /// Appends the coherent quantum-controlled form of a one-qubit gate.
+    ///
+    /// The gate is applied to `target` exactly when `control` is in `|1>`:
+    /// `|0><0| ⊗ I + |1><1| ⊗ gate`. This is a quantum control, distinct from
+    /// [`Circuit::if_classical_bit`], which uses a prior measurement result.
+    /// The operation is kept as one two-qubit isometry node and can be lowered
+    /// with [`crate::isometry::isometry_decomposition`].
+    ///
+    /// Returns an error if `control` and `target` are the same qubit.
+    pub fn controlled(
+        &mut self,
+        gate: Gate,
+        control: usize,
+        target: usize,
+    ) -> Result<(), QuantumError> {
+        if control == target {
+            return Err(QuantumError::UnsupportedOperation(
+                "controlled gate needs distinct control and target qubits".to_owned(),
+            ));
+        }
+        let (m00, m01, m10, m11) = gate.matrix();
+        // Local bit 0 is the control and bit 1 is the target, matching the
+        // isometry convention that local bit t maps to qubits[t].
+        let mut entries = vec![Complex64::ZERO; 16];
+        for target_out in 0..2 {
+            for target_in in 0..2 {
+                let value = match (target_out, target_in) {
+                    (0, 0) => m00,
+                    (0, 1) => m01,
+                    (1, 0) => m10,
+                    (1, 1) => m11,
+                    _ => unreachable!(),
+                };
+                let row = 1 + (target_out << 1);
+                let col = 1 + (target_in << 1);
+                entries[row * 4 + col] = value;
+            }
+        }
+        entries[0] = Complex64::ONE;
+        entries[10] = Complex64::ONE;
+        let iso = crate::isometry::Isometry::new(entries, 4, 4)
+            .expect("controlled one-qubit unitary is an isometry");
+        self.isometry(iso, &[control, target]);
+        Ok(())
+    }
     /// Appends a noise channel on `target`.
     pub fn channel(&mut self, target: usize, channel: NoiseChannel) {
         self.operations.push(CircuitOp::Channel { channel, target });
