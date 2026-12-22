@@ -1,8 +1,9 @@
 use quantumforge::Circuit;
+#[cfg(feature = "cuda")]
+use quantumforge::Complex64;
 use quantumforge::{
-    Complex64, DensityMatrix, Gate, NoiseChannel, ParameterizedCircuit, QmlTrainingConfig,
-    RotationAxis, ShotConfig, ShotTrainingConfig, SingleQubitObservable, SmallRng, StateVector,
-    VariationalQnn,
+    DensityMatrix, Gate, NoiseChannel, ParameterizedCircuit, QmlTrainingConfig, RotationAxis,
+    ShotConfig, ShotTrainingConfig, SingleQubitObservable, SmallRng, StateVector, VariationalQnn,
 };
 
 fn close(a: f64, b: f64, tolerance: f64) {

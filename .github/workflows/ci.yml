@@ -119,9 +119,9 @@ jobs:
         run: cargo check --workspace --all-targets
 
   # Feature-gated code paths (llvm, python, provider backends, and CUDA FFI) are
-  # not exercised by the default-feature test matrix above. The `gpu` feature
-  # uses cudarc and needs CUDA toolkit headers, which are absent on hosted
-  # runners; these jobs compile-check the legacy CUDA FFI and other features.
+  # not exercised by the default-feature test matrix above. The CUDA job uses a
+  # compile-only build-script mode because hosted runners have no CUDA toolkit;
+  # actual linking and device execution are tested on configured GPU hosts.
   feature-compile:
     name: compile / ${{ matrix.features }}
     runs-on: ubuntu-latest
@@ -132,7 +132,6 @@ jobs:
           - llvm
           - python
           - rayon
-          - cuda
           - ibm
           - ionq
           - rigetti
@@ -158,8 +157,25 @@ jobs:
       - name: Clippy with features
         run: cargo clippy --no-default-features --features "${{ matrix.features }}" --lib -- -D warnings
 
-      - name: Compile CUDA circuit tests without linking a driver
-        if: matrix.features == 'cuda'
+  cuda-compile:
+    name: compile / cuda (no toolkit)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Clippy CUDA Rust paths without toolkit linking
+        env:
+          QF_CUDA_COMPILE_ONLY: "1"
+        run: cargo clippy --no-default-features --features cuda --lib -- -D warnings
+
+      - name: Compile CUDA circuit tests without toolkit linking
+        env:
+          QF_CUDA_COMPILE_ONLY: "1"
         run: cargo check --no-default-features --features cuda --lib --test quantum_core
 
   # Supply-chain check: cargo-audit scans Cargo.lock against the RustSec
