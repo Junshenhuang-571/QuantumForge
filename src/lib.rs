@@ -2821,46 +2821,99 @@ impl Circuit {
         control: usize,
         target: usize,
     ) -> Result<(), QuantumError> {
-        if control == target {
-            return Err(QuantumError::UnsupportedOperation(
-                "controlled gate needs distinct control and target qubits".to_owned(),
-            ));
+        self.controlled_on(&[control], gate, target)
+    }
+    /// Appends a one-qubit gate controlled by every qubit in `controls` being
+    /// `|1>`. The target is left unchanged for every other control pattern.
+    ///
+    /// A one-control X or Z becomes a native CNOT or CZ. Other cases are kept
+    /// as one isometry node and can be lowered by the existing exact synthesis.
+    /// The isometry representation grows exponentially with the number of
+    /// controls, so allocation and dimension overflow are reported as errors.
+    /// Control order determines local isometry bit order and does not change
+    /// the operation's meaning.
+    pub fn controlled_on(
+        &mut self,
+        controls: &[usize],
+        gate: Gate,
+        target: usize,
+    ) -> Result<(), QuantumError> {
+        if controls.is_empty() {
+            self.push(gate, target);
+            return Ok(());
         }
-        match gate {
-            Gate::I => return Ok(()),
-            Gate::X => {
-                self.cnot(control, target);
-                return Ok(());
+        let mut qubits = std::collections::HashSet::with_capacity(controls.len() + 1);
+        for &control in controls {
+            if control == target || !qubits.insert(control) {
+                return Err(QuantumError::UnsupportedOperation(
+                    "multi-controlled gate needs distinct control and target qubits".to_owned(),
+                ));
             }
-            Gate::Z => {
-                self.cz(control, target);
-                return Ok(());
-            }
-            _ => {}
         }
+        if gate == Gate::I {
+            return Ok(());
+        }
+        if controls.len() == 1 {
+            match gate {
+                Gate::X => {
+                    self.cnot(controls[0], target);
+                    return Ok(());
+                }
+                Gate::Z => {
+                    self.cz(controls[0], target);
+                    return Ok(());
+                }
+                _ => {}
+            }
+        }
+
+        let control_count = controls.len();
+        let width = control_count
+            .checked_add(1)
+            .ok_or(QuantumError::SimulationSizeOverflow)?;
+        let dimension = 1usize
+            .checked_shl(u32::try_from(width).map_err(|_| QuantumError::SimulationSizeOverflow)?)
+            .ok_or(QuantumError::SimulationSizeOverflow)?;
+        let entry_count = dimension
+            .checked_mul(dimension)
+            .ok_or(QuantumError::SimulationSizeOverflow)?;
+        let mut entries = Vec::new();
+        entries
+            .try_reserve_exact(entry_count)
+            .map_err(|_| QuantumError::MemoryAllocationFailed)?;
+        entries.resize(entry_count, Complex64::ZERO);
+
+        let control_dimension = dimension / 2;
+        let active_control = control_dimension - 1;
         let (m00, m01, m10, m11) = gate.matrix();
-        // Local bit 0 is the control and bit 1 is the target, matching the
-        // isometry convention that local bit t maps to qubits[t].
-        let mut entries = vec![Complex64::ZERO; 16];
-        for target_out in 0..2 {
-            for target_in in 0..2 {
-                let value = match (target_out, target_in) {
-                    (0, 0) => m00,
-                    (0, 1) => m01,
-                    (1, 0) => m10,
-                    (1, 1) => m11,
-                    _ => unreachable!(),
-                };
-                let row = 1 + (target_out << 1);
-                let col = 1 + (target_in << 1);
-                entries[row * 4 + col] = value;
+        for control_pattern in 0..control_dimension {
+            for target_out in 0..2 {
+                for target_in in 0..2 {
+                    let value = if control_pattern != active_control {
+                        if target_out == target_in {
+                            Complex64::ONE
+                        } else {
+                            Complex64::ZERO
+                        }
+                    } else {
+                        match (target_out, target_in) {
+                            (0, 0) => m00,
+                            (0, 1) => m01,
+                            (1, 0) => m10,
+                            (1, 1) => m11,
+                            _ => unreachable!(),
+                        }
+                    };
+                    let row = control_pattern + (target_out << control_count);
+                    let col = control_pattern + (target_in << control_count);
+                    entries[row * dimension + col] = value;
+                }
             }
         }
-        entries[0] = Complex64::ONE;
-        entries[10] = Complex64::ONE;
-        let iso = crate::isometry::Isometry::new(entries, 4, 4)
-            .expect("controlled one-qubit unitary is an isometry");
-        self.isometry(iso, &[control, target]);
+        let iso = crate::isometry::Isometry::new(entries, dimension, dimension)
+            .map_err(|error| QuantumError::UnsupportedOperation(error.to_string()))?;
+        let ordered_qubits: Vec<usize> = controls.iter().copied().chain([target]).collect();
+        self.isometry(iso, &ordered_qubits);
         Ok(())
     }
     /// Appends a noise channel on `target`.

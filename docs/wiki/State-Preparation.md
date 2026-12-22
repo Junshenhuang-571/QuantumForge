@@ -119,6 +119,16 @@ t)`. The compiler can lower it through the same exact isometry synthesis, and
 the simulator applies its 4×4 matrix directly. This works for the full `Gate`
 set, including parameterized rotations.
 
+For Toffoli and larger gates, use
+`Circuit::controlled_on(&controls, gate, target)`. All listed control wires
+must be `|1>` for the target operation to run. For example,
+`controlled_on(&[0, 2], Gate::X, 1)` is a three-qubit Toffoli operation, while
+`controlled_on(&[0, 2, 3], Gate::X, 1)` controls it with three wires. The
+multi-control operation is kept as one isometry node and the typed compiler
+lowers it to the supported native gate set. Its matrix representation grows
+exponentially with the number of controls, so use it for explicit small
+multi-qubit gates; it is not a scalable representation for dozens of controls.
+
 This is different from measurement feed-forward. `if_classical_bit(bit, 1,
 gate, target)` applies a gate based on a recorded classical measurement result;
 it does not create a coherent control qubit. The distinction matters for

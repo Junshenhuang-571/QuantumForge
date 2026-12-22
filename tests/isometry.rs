@@ -140,6 +140,40 @@ fn coherent_control_z_uses_native_cz() {
 }
 
 #[test]
+fn three_and_four_qubit_multi_controls_preserve_every_control_branch() {
+    for (num_qubits, controls, target) in [
+        (3usize, vec![0usize, 2], 1usize),
+        (4usize, vec![0usize, 2, 3], 1usize),
+    ] {
+        let mut source = Circuit::new();
+        source.controlled_on(&controls, Gate::X, target).unwrap();
+        assert!(matches!(source.operations(), [CircuitOp::Isometry { .. }]));
+
+        let input = generic_state(num_qubits, 0.91);
+        let mut start = StateVector::zero(num_qubits).unwrap();
+        start.amplitudes_mut().copy_from_slice(&input);
+        let expected = source.run(start.clone()).unwrap();
+
+        let ir = quantumforge::quantum_ir::QuantumIr::from_circuit(&source, num_qubits, 0)
+            .expect("multi-controlled gate lowers into the typed gate set");
+        let actual = ir.to_circuit().run(start).unwrap();
+        let fidelity = overlap(actual.amplitudes(), expected.amplitudes()).powi(2);
+        assert!(
+            (fidelity - 1.0).abs() < 1e-9,
+            "{num_qubits}-qubit multi-control lost equivalence: fidelity {fidelity}"
+        );
+    }
+}
+
+#[test]
+fn multi_control_rejects_duplicate_or_target_controls_without_appending() {
+    let mut circuit = Circuit::new();
+    assert!(circuit.controlled_on(&[0, 0], Gate::X, 2).is_err());
+    assert!(circuit.controlled_on(&[0, 2], Gate::X, 2).is_err());
+    assert!(circuit.operations().is_empty());
+}
+
+#[test]
 fn controlled_h_preserves_coherence_and_only_rotates_the_one_branch() {
     let s = std::f64::consts::FRAC_1_SQRT_2;
     let mut circuit = Circuit::new();
