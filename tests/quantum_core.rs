@@ -1,7 +1,8 @@
 use quantumforge::Circuit;
 use quantumforge::{
-    DensityMatrix, Gate, NoiseChannel, ParameterizedCircuit, QmlTrainingConfig, RotationAxis,
-    ShotConfig, ShotTrainingConfig, SingleQubitObservable, SmallRng, StateVector, VariationalQnn,
+    Complex64, DensityMatrix, Gate, NoiseChannel, ParameterizedCircuit, QmlTrainingConfig,
+    RotationAxis, ShotConfig, ShotTrainingConfig, SingleQubitObservable, SmallRng, StateVector,
+    VariationalQnn,
 };
 
 fn close(a: f64, b: f64, tolerance: f64) {
@@ -513,6 +514,61 @@ fn cuda_executes_the_unitary_circuit_api() {
     for (actual, expected) in actual.amplitudes().iter().zip(expected.amplitudes()) {
         close(actual.re, expected.re, 1e-12);
         close(actual.im, expected.im, 1e-12);
+    }
+}
+
+#[cfg(feature = "cuda")]
+#[test]
+fn cuda_lowers_isometry_and_chiral_phase_for_state_density_and_batch_apis() {
+    let psi = [
+        Complex64::new(0.5, 0.0),
+        Complex64::new(0.0, 0.5),
+        Complex64::new(0.5, 0.0),
+        Complex64::new(0.5, 0.0),
+    ];
+    let mut circuit = Circuit::new();
+    circuit.prepare_state(&psi, &[0, 1]);
+    circuit.chiral_phase(0.37, 0, 1);
+
+    let initial = StateVector::zero(2).unwrap();
+    let expected = circuit.run(initial.clone()).unwrap();
+    let backend = quantumforge::cuda::CudaBackend::new(0).unwrap();
+    let actual = backend.run_circuit(initial.clone(), &circuit).unwrap();
+    let overlap = actual
+        .amplitudes()
+        .iter()
+        .zip(expected.amplitudes())
+        .fold(Complex64::ZERO, |sum, (actual, expected)| {
+            sum + actual.conj() * *expected
+        });
+    assert!((overlap.norm_sqr() - 1.0).abs() < 1e-9);
+
+    let batch = backend
+        .run_circuit_batch(&[initial.clone(), initial.clone()], &circuit)
+        .unwrap();
+    for state in batch {
+        let overlap = state
+            .amplitudes()
+            .iter()
+            .zip(expected.amplitudes())
+            .fold(Complex64::ZERO, |sum, (actual, expected)| {
+                sum + actual.conj() * *expected
+            });
+        assert!((overlap.norm_sqr() - 1.0).abs() < 1e-9);
+    }
+
+    let initial_density = DensityMatrix::from_state(&initial);
+    let expected_density = circuit.run_density(initial_density.clone()).unwrap();
+    let actual_density = backend
+        .run_density_circuit(&initial_density, &circuit)
+        .unwrap();
+    for (actual, expected) in actual_density
+        .entries()
+        .iter()
+        .zip(expected_density.entries())
+    {
+        close(actual.re, expected.re, 1e-9);
+        close(actual.im, expected.im, 1e-9);
     }
 }
 
