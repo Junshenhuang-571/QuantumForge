@@ -128,3 +128,45 @@ fn general_u2_uses_the_qiskit_gate_order() {
         normalized[1]
     );
 }
+
+#[test]
+fn optimizer_fuses_reversed_neighboring_rzz_terms() {
+    let source = "OPENQASM 2.0;\nqreg q[2];\nrzz(0.2) q[0],q[1];\nrzz(0.3) q[1],q[0];";
+    let original = quantumforge::qasm::parse_qasm_ir(source).expect("valid RZZ source");
+    let optimized = quantumforge::compiler::compile_qasm2(source)
+        .expect("compiles RZZ source")
+        .ir()
+        .clone();
+
+    assert_eq!(original.operations().len(), 6);
+    assert_eq!(optimized.operations().len(), 3);
+    assert!(matches!(
+        optimized.operations(),
+        [
+            quantumforge::quantum_ir::IrOperation::Cnot { control, target },
+            quantumforge::quantum_ir::IrOperation::Gate {
+                gate: quantumforge::Gate::Rz(angle),
+                target: rotation_target,
+            },
+            quantumforge::quantum_ir::IrOperation::Cnot {
+                control: final_control,
+                target: final_target,
+            },
+        ] if control.index() == 0
+            && target.index() == 1
+            && rotation_target.index() == 1
+            && (angle - 0.5).abs() < 1e-12
+            && final_control == control
+            && final_target == target
+    ));
+    assert!(
+        quantumforge::optimizer::verify_unitary_equivalent(
+            &original.to_circuit(),
+            &optimized.to_circuit(),
+            original.num_qubits(),
+            1e-10,
+        )
+        .expect("equivalence check succeeds")
+        .equivalent
+    );
+}

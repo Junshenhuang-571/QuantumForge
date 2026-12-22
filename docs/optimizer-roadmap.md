@@ -9,7 +9,7 @@ The `quantumforge optimize` command accepts a QuantumForge circuit expression or
 | Workflow capability | Current state |
 | --- | --- |
 | Batch circuit input and output | QuantumForge expression / OpenQASM 2 input; JSON / OpenQASM 2 output |
-| Local logical rewrites | Existing identity removal, inverse cancellation, rotation fusion, and commutation-assisted cancellation |
+| Local logical rewrites | Identity removal, inverse cancellation, rotation fusion, and bounded commute-assisted cancellation across up to 64 known disjoint unitary operations |
 | Basic connectivity routing | Checked shortest-path routing; CLI supports a line or user-supplied undirected JSON coupling map |
 | Resource summary | Gate count, two-qubit count, logical depth, rewrite counts, and routing SWAP overhead |
 | Explicit weighted logical cost | Library-level cost profile and cost model |

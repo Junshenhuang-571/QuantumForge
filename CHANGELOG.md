@@ -4,6 +4,13 @@
 
 ### Added
 
+- **Bounded commute-assisted typed-IR optimization.** The compiler now cancels
+  inverse gates separated by up to 64 known disjoint unitary operations while
+  preserving the order of surviving gates and stopping at measurement,
+  classical conditions, and noise channels. The OpenQASM `rzz(theta)` extension
+  canonicalizes its symmetric operands and lowers to CX-RZ-CX, allowing
+  neighboring ZZ evolutions to cancel and fuse; a verified example reduces
+  six lowered operations to three without changing the unitary.
 - **Coherent controlled one-qubit gates.** `Circuit::controlled(gate, control,
   target)` adds the quantum-controlled unitary as a validated two-qubit
   operation. Controlled-X and controlled-Z use native CNOT and CZ operations;

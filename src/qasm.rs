@@ -908,10 +908,17 @@ impl<'a> QasmParser<'a> {
             "rzz" | "RZZ" => {
                 // RZZ(theta) = exp(-i theta Z⊗Z/2) = CX · RZ(theta) · CX.
                 // Circuit operations are applied in source order, so the
-                // rightmost CX is emitted first.
-                self.circuit.cnot(indices[0], indices[1]);
-                self.circuit.push(Gate::Rz(params[0]), indices[1]);
-                self.circuit.cnot(indices[0], indices[1]);
+                // rightmost CX is emitted first. Canonicalizing the symmetric
+                // operands gives the optimizer a stable orientation when
+                // neighboring RZZ terms use opposite source order.
+                let (control, target) = if indices[0] < indices[1] {
+                    (indices[0], indices[1])
+                } else {
+                    (indices[1], indices[0])
+                };
+                self.circuit.cnot(control, target);
+                self.circuit.push(Gate::Rz(params[0]), target);
+                self.circuit.cnot(control, target);
             }
             "u1" | "U1" => {
                 // u1(lambda) = Rz(lambda) up to global phase

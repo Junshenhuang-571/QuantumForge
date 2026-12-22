@@ -705,29 +705,77 @@ pub fn remove_identity_gates_ir(ir: &QuantumIr) -> Result<(QuantumIr, usize), Ir
     Ok((optimized, removed))
 }
 
-/// Cancel adjacent inverse gates in a validated typed IR without losing
-/// register widths.
+/// Cancel inverse gates in a validated typed IR without losing register
+/// widths. The inverse pair may be separated by known unitary gates on
+/// disjoint qubits; those operations commute with the pair and remain in their
+/// original order in the output.
 ///
 /// The pass applies only to unitary inverse pairs: supported one-qubit gates,
 /// CNOT, CZ, and SWAP. Measurements, conditions, and noise channels are
-/// preserved and therefore also prevent cancellation across them.
+/// preserved and therefore also prevent cancellation across them. The search
+/// crosses at most 64 disjoint unitary operations to keep compile time bounded
+/// on wide circuits.
 pub fn cancel_inverse_pairs_ir(ir: &QuantumIr) -> Result<(QuantumIr, usize), IrValidationError> {
-    let mut reduced = Vec::with_capacity(ir.operations().len());
+    const MAX_COMMUTING_LOOKBACK: usize = 64;
+    let mut reduced: Vec<Option<IrOperation>> = Vec::with_capacity(ir.operations().len());
     let mut cancellations = 0;
     for operation in ir.operations().iter().copied() {
-        if reduced
-            .last()
-            .is_some_and(|previous| can_cancel_ir_pair(*previous, operation))
-        {
-            reduced.pop();
-            cancellations += 1;
-        } else {
-            reduced.push(operation);
+        let mut canceled = false;
+        let mut commuting_steps = 0;
+        for slot in reduced.iter_mut().rev() {
+            let Some(previous) = *slot else {
+                continue;
+            };
+            if can_cancel_ir_pair(previous, operation) {
+                *slot = None;
+                cancellations += 1;
+                canceled = true;
+                break;
+            }
+            if !can_commute_ir_operations(previous, operation) {
+                break;
+            }
+            commuting_steps += 1;
+            if commuting_steps == MAX_COMMUTING_LOOKBACK {
+                break;
+            }
+        }
+        if !canceled {
+            reduced.push(Some(operation));
         }
     }
 
-    let optimized = QuantumIr::from_operations(ir.num_qubits(), ir.num_classical_bits(), reduced)?;
+    let optimized = QuantumIr::from_operations(
+        ir.num_qubits(),
+        ir.num_classical_bits(),
+        reduced.into_iter().flatten().collect(),
+    )?;
     Ok((optimized, cancellations))
+}
+
+fn can_commute_ir_operations(first: IrOperation, second: IrOperation) -> bool {
+    let Some((first_qubits, first_len)) = unitary_qubits(first) else {
+        return false;
+    };
+    let Some((second_qubits, second_len)) = unitary_qubits(second) else {
+        return false;
+    };
+    first_qubits[..first_len]
+        .iter()
+        .all(|qubit| !second_qubits[..second_len].contains(qubit))
+}
+
+fn unitary_qubits(operation: IrOperation) -> Option<([usize; 2], usize)> {
+    match operation {
+        IrOperation::Gate { target, .. } => Some(([target.index(), 0], 1)),
+        IrOperation::Cnot { control, target } => Some(([control.index(), target.index()], 2)),
+        IrOperation::Cz { first, second } | IrOperation::Swap { first, second } => {
+            Some(([first.index(), second.index()], 2))
+        }
+        IrOperation::Channel { .. }
+        | IrOperation::Measure { .. }
+        | IrOperation::ConditionalGate { .. } => None,
+    }
 }
 
 /// Fuse adjacent same-axis rotations and supported phase-gate pairs in a
@@ -776,10 +824,11 @@ pub struct QuantumIrOptimizeResult {
 
 /// Run the supported typed-IR optimization passes in a fixed order.
 ///
-/// The order is identity removal, inverse cancellation, rotation/phase-gate
+/// The order is identity removal, commute-assisted inverse cancellation, rotation/phase-gate
 /// fusion, then identity removal and inverse cancellation again to simplify
-/// operations exposed by fusion. This deliberately does not commute gates or
-/// invoke legacy `Circuit` optimizer code.
+/// operations exposed by fusion. Only inverse cancellation looks across known
+/// disjoint unitary operations; it does not reorder output or cross
+/// measurement, conditions, or noise channels.
 pub fn optimize_quantum_ir(
     ir: &QuantumIr,
 ) -> Result<(QuantumIr, QuantumIrOptimizeResult), IrValidationError> {

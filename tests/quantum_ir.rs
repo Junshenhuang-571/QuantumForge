@@ -205,6 +205,58 @@ fn typed_inverse_cancellation_does_not_cross_nonunitary_operations() {
 }
 
 #[test]
+fn typed_inverse_cancellation_crosses_only_disjoint_unitary_gates() {
+    let mut builder = QuantumIrBuilder::new(4, 1);
+    builder
+        .gate(Gate::H, 0)
+        .gate(Gate::X, 2)
+        .gate(Gate::H, 0)
+        .cnot(0, 1)
+        .gate(Gate::T, 3)
+        .cnot(0, 1);
+    let ir = builder.build().unwrap();
+
+    let (optimized, cancellations) = quantumforge::optimizer::cancel_inverse_pairs_ir(&ir).unwrap();
+    assert_eq!(cancellations, 2);
+    assert_eq!(optimized.operations().len(), 2);
+    assert!(matches!(
+        optimized.operations()[0],
+        IrOperation::Gate {
+            gate: Gate::X,
+            target
+        } if target.index() == 2
+    ));
+    assert!(matches!(
+        optimized.operations()[1],
+        IrOperation::Gate {
+            gate: Gate::T,
+            target
+        } if target.index() == 3
+    ));
+    assert!(
+        quantumforge::optimizer::verify_unitary_equivalent(
+            &ir.to_circuit(),
+            &optimized.to_circuit(),
+            ir.num_qubits(),
+            1e-10,
+        )
+        .unwrap()
+        .equivalent
+    );
+}
+
+#[test]
+fn typed_inverse_cancellation_stops_at_a_disjoint_measurement() {
+    let mut builder = QuantumIrBuilder::new(2, 1);
+    builder.gate(Gate::H, 0).measure(1, 0).gate(Gate::H, 0);
+    let ir = builder.build().unwrap();
+
+    let (optimized, cancellations) = quantumforge::optimizer::cancel_inverse_pairs_ir(&ir).unwrap();
+    assert_eq!(cancellations, 0);
+    assert_eq!(optimized, ir);
+}
+
+#[test]
 fn typed_rotation_fusion_preserves_unitary_up_to_global_phase() {
     let mut builder = QuantumIrBuilder::new(7, 1);
     builder
