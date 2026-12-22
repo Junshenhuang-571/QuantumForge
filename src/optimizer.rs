@@ -496,6 +496,237 @@ pub fn optimize_for_cost_model(
     ))
 }
 
+/// Independent stochastic gate-error assumptions for adaptive circuit search.
+///
+/// `success_probability` is the probability that no modeled gate fault occurs:
+/// `(1 - p1)^n1 * (1 - p2)^n2`. It is not state fidelity and does not model
+/// coherent errors, crosstalk, leakage, routing, or measured device data.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AdaptiveErrorModel {
+    /// Assumed independent error probability for each one-qubit gate.
+    pub one_qubit_error_rate: f64,
+    /// Assumed independent error probability for each two-qubit gate.
+    pub two_qubit_error_rate: f64,
+}
+
+impl AdaptiveErrorModel {
+    fn success_probability(
+        self,
+        profile: &CircuitCostProfile,
+    ) -> Result<f64, AdaptiveOptimizeError> {
+        for (name, value) in [
+            ("one_qubit_error_rate", self.one_qubit_error_rate),
+            ("two_qubit_error_rate", self.two_qubit_error_rate),
+        ] {
+            if !value.is_finite() || !(0.0..=1.0).contains(&value) {
+                return Err(AdaptiveOptimizeError::InvalidProbability { name, value });
+            }
+        }
+        let one_qubit = profile.single_qubit_gates + profile.t_gates + profile.tdg_gates;
+        let two_qubit = profile.cnot_gates + profile.cz_gates + profile.swap_gates;
+        Ok((1.0 - self.one_qubit_error_rate).powf(one_qubit as f64)
+            * (1.0 - self.two_qubit_error_rate).powf(two_qubit as f64))
+    }
+}
+
+/// Settings for adaptive search over the optimizer's rewrite combinations.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AdaptiveOptimizeConfig {
+    /// Resource weights used to rank candidates.
+    pub cost_model: CircuitCostModel,
+    /// Optional independent gate-error assumptions used as a hard constraint.
+    pub error_model: Option<AdaptiveErrorModel>,
+    /// Minimum modeled no-fault probability required for a candidate.
+    pub minimum_success_probability: f64,
+    /// Amplitude tolerance for exhaustive unitary equivalence checks.
+    pub equivalence_tolerance: f64,
+}
+
+impl Default for AdaptiveOptimizeConfig {
+    fn default() -> Self {
+        Self {
+            cost_model: CircuitCostModel::default(),
+            error_model: None,
+            minimum_success_probability: 0.0,
+            equivalence_tolerance: 1e-10,
+        }
+    }
+}
+
+/// Adaptive search result, including the selected circuit and auditable scores.
+#[derive(Clone, Debug)]
+pub struct AdaptiveOptimizeResult {
+    /// Resource profile before search.
+    pub original_profile: CircuitCostProfile,
+    /// Resource profile of the selected circuit.
+    pub selected_profile: CircuitCostProfile,
+    /// Cost assigned to the original circuit.
+    pub original_cost: f64,
+    /// Cost assigned to the selected circuit.
+    pub selected_cost: f64,
+    /// Modeled no-fault probability for the original circuit, when enabled.
+    pub original_success_probability: Option<f64>,
+    /// Modeled no-fault probability for the selected circuit, when enabled.
+    pub selected_success_probability: Option<f64>,
+    /// Number of distinct candidates that passed exact equivalence verification.
+    pub verified_candidates: usize,
+    /// Whether the returned circuit differs from the input.
+    pub applied: bool,
+}
+
+/// Errors from adaptive circuit optimization.
+#[derive(Clone, Debug, PartialEq)]
+pub enum AdaptiveOptimizeError {
+    /// A probability parameter was outside `[0, 1]` or non-finite.
+    InvalidProbability {
+        /// Parameter name.
+        name: &'static str,
+        /// Rejected value.
+        value: f64,
+    },
+    /// The minimum probability threshold was invalid.
+    InvalidThreshold(f64),
+    /// No exactly equivalent candidate met the configured probability floor.
+    NoCandidateMeetsThreshold,
+    /// The circuit could not be exhaustively verified as a supported unitary.
+    Equivalence(EquivalenceCheckError),
+    /// The requested cost model was invalid.
+    Cost(CircuitCostModelError),
+}
+
+impl std::fmt::Display for AdaptiveOptimizeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidProbability { name, value } => {
+                write!(f, "{name} must be in [0, 1], got {value}")
+            }
+            Self::InvalidThreshold(value) => write!(
+                f,
+                "minimum success probability must be in [0, 1], got {value}"
+            ),
+            Self::NoCandidateMeetsThreshold => {
+                write!(
+                    f,
+                    "no verified candidate meets the modeled success-probability floor"
+                )
+            }
+            Self::Equivalence(error) => write!(
+                f,
+                "adaptive search requires supported unitary circuits: {error}"
+            ),
+            Self::Cost(error) => write!(f, "adaptive cost model failed: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for AdaptiveOptimizeError {}
+
+/// Search deterministic rewrite combinations, exactly verify them, then select
+/// the lowest-cost candidate that meets the optional modeled error floor.
+///
+/// The search currently enumerates the 16 combinations of the optimizer's four
+/// rewrite toggles. Exact verification is exhaustive and therefore limited to
+/// ten qubits. Only unitary circuits made from one-qubit, CNOT, CZ, and SWAP
+/// gates are supported. The input is never mutated.
+pub fn adaptive_optimize_circuit(
+    circuit: &Circuit,
+    config: &AdaptiveOptimizeConfig,
+) -> Result<(Circuit, AdaptiveOptimizeResult), AdaptiveOptimizeError> {
+    if !config.minimum_success_probability.is_finite()
+        || !(0.0..=1.0).contains(&config.minimum_success_probability)
+    {
+        return Err(AdaptiveOptimizeError::InvalidThreshold(
+            config.minimum_success_probability,
+        ));
+    }
+    if config.error_model.is_none() && config.minimum_success_probability > 0.0 {
+        return Err(AdaptiveOptimizeError::InvalidThreshold(
+            config.minimum_success_probability,
+        ));
+    }
+    let qubits = circuit.num_qubits();
+    // Validate supported operations and the verifier limits before generating candidates.
+    verify_unitary_equivalent(circuit, circuit, qubits, config.equivalence_tolerance)
+        .map_err(AdaptiveOptimizeError::Equivalence)?;
+    let original_profile = CircuitCostProfile::from_circuit(circuit);
+    let original_cost = config
+        .cost_model
+        .estimate(&original_profile)
+        .map_err(AdaptiveOptimizeError::Cost)?;
+    let original_success_probability = config
+        .error_model
+        .map(|model| model.success_probability(&original_profile))
+        .transpose()?;
+
+    let original_meets_floor = original_success_probability
+        .is_none_or(|probability| probability >= config.minimum_success_probability);
+    let mut selected = original_meets_floor.then(|| circuit.clone());
+    let mut selected_profile = original_meets_floor.then(|| original_profile.clone());
+    let mut selected_cost = original_meets_floor.then_some(original_cost);
+    let mut selected_probability = original_meets_floor
+        .then_some(original_success_probability)
+        .flatten();
+    let mut verified_candidates = 1usize;
+
+    for mask in 0..16 {
+        let rewrite = OptimizeConfig {
+            fuse_rotations: mask & 1 != 0,
+            cancel_inverses: mask & 2 != 0,
+            remove_identity: mask & 4 != 0,
+            commute_gates: mask & 8 != 0,
+        };
+        let mut candidate = circuit.clone();
+        optimize_circuit(&mut candidate, &rewrite);
+        if candidate == *circuit
+            || selected
+                .as_ref()
+                .is_some_and(|current| candidate == *current)
+        {
+            continue;
+        }
+        verify_unitary_equivalent(circuit, &candidate, qubits, config.equivalence_tolerance)
+            .map_err(AdaptiveOptimizeError::Equivalence)?;
+        verified_candidates += 1;
+        let profile = CircuitCostProfile::from_circuit(&candidate);
+        let cost = config
+            .cost_model
+            .estimate(&profile)
+            .map_err(AdaptiveOptimizeError::Cost)?;
+        let probability = config
+            .error_model
+            .map(|model| model.success_probability(&profile))
+            .transpose()?;
+        if probability.is_some_and(|p| p < config.minimum_success_probability) {
+            continue;
+        }
+        let better = selected_cost.is_none_or(|current_cost| cost < current_cost)
+            || (selected_cost == Some(cost)
+                && probability.unwrap_or(1.0) > selected_probability.unwrap_or(1.0));
+        if better {
+            selected = Some(candidate);
+            selected_profile = Some(profile);
+            selected_cost = Some(cost);
+            selected_probability = probability;
+        }
+    }
+
+    let selected = selected.ok_or(AdaptiveOptimizeError::NoCandidateMeetsThreshold)?;
+
+    Ok((
+        selected.clone(),
+        AdaptiveOptimizeResult {
+            original_profile,
+            selected_profile: selected_profile.expect("selected candidate has a profile"),
+            original_cost,
+            selected_cost: selected_cost.expect("selected candidate has a cost"),
+            original_success_probability,
+            selected_success_probability: selected_probability,
+            verified_candidates,
+            applied: selected != *circuit,
+        },
+    ))
+}
+
 /// Optimize a circuit in-place, returning statistics.
 pub fn optimize_circuit(circuit: &mut Circuit, config: &OptimizeConfig) -> OptimizeResult {
     let orig_2q = count_two_qubit(circuit);

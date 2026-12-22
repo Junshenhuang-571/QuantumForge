@@ -4,6 +4,15 @@
 
 ### Added
 
+- **Adaptive circuit optimization.** A new Rust API searches the 16
+  combinations of existing rewrite passes, exhaustively checks each candidate
+  for unitary equivalence, and selects by an explicit logical cost model with
+  an optional independent gate-error floor. Its report exposes resource costs,
+  modeled no-fault probabilities, and verified candidate counts. The current
+  exhaustive verifier is limited to 10-qubit unitary circuits using supported
+  one-qubit, CNOT, CZ, and SWAP operations; its probability estimate is an
+  assumption-based proxy, not device fidelity.
+
 - **Bounded commute-assisted typed-IR optimization.** The compiler now cancels
   inverse gates separated by up to 64 known disjoint unitary operations while
   preserving the order of surviving gates and stopping at measurement,
