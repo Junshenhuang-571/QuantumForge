@@ -175,6 +175,7 @@ The simulator uses floating point. Exact rational arithmetic is available in the
 | Goal | Starting point |
 |---|---|
 | Learn gates, states, and measurement | The `qf` REPL and [getting-started guide](docs/getting-started.md) |
+| Use controlled and multi-qubit gates or inspect their decompositions | [Gate and decomposition guide](docs/gates-and-decompositions.md) |
 | Simulate noisy circuits or inspect density matrices | `DensityMatrix`, `ThermalGateNoiseModel`, noise channels, and the [noise guide](docs/wiki/Noise-and-Statistical-Mechanics.md) |
 | Cross-check optimizer output independently | Optional [Qiskit validation tool](tools/validate_optimizer_qiskit.py) |
 | Experiment with VQE, QML gradients, or QAOA | [algorithm guides](docs/wiki/Algorithms.md) and runnable examples in `examples/` |

@@ -1,5 +1,9 @@
 # Chiral Phase Shift (CPS)
 
+For a shared guide to CPS, coherent controls, state-preparation isometries,
+multi-qubit gates, and compiler lowering, see
+[Multi-qubit gates and compiler lowering](../gates-and-decompositions.md).
+
 `CPS(theta, c, t)` applies `Rz(-theta)` to the target, enabled when the
 **control is `|0>`**. It was added in the `add CFS gate` commit; the commit
 message abbreviates it as CFS, while the code, DSL and this page all call it

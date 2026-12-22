@@ -9,6 +9,7 @@ Start here. Everything is either rendered from the source (rustdoc, on
 |---|---|
 | install and run my first circuit | [Getting started](getting-started.md) · [README](../../README.md) |
 | compile OpenQASM 2.0 and lower for a target profile | [Quantum compiler](quantum-compiler.md) |
+| understand multi-qubit gates and their decompositions | [Multi-qubit gates and compiler lowering](gates-and-decompositions.md) |
 | understand the optimizer's current scope and next steps | [Optimizer assessment and roadmap](optimizer-roadmap.md) |
 | run a verified optimizer comparison and inspect its self-contained report | [Reproducible optimizer experiment](optimizer-experiment-workflow.md) |
 | choose a simulation approach for larger circuits | [Scaling strategy and product roadmap](scaling-and-product-strategy.md) |
@@ -34,6 +35,7 @@ Start here. Everything is either rendered from the source (rustdoc, on
 ## Guides
 
 - [Quantum compiler](quantum-compiler.md) — typed IR, target profiles, lowering, placement, routing, scheduling, schemas, and limits
+- [Multi-qubit gates and compiler lowering](gates-and-decompositions.md) — coherent controls, Toffoli, CCZ, Fredkin, SWAP, isometries, RZZ, optimizer rewrites, and verification boundaries
 - [Scientific workflows](scientific-workflows.md) — reproducible starting points and current limits for weather, finance, and biology
 - [Algorithms](wiki/Algorithms.md) — algorithm modules and how they fit together
 - [Architecture](wiki/Architecture.md) — module layout and data flow

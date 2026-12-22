@@ -1,5 +1,8 @@
 # QFT and phase estimation
 
+The shared [gate and decomposition guide](../gates-and-decompositions.md)
+collects the controlled-gate semantics and current compiler lowering notes.
+
 `qft_circuit` and `qpe_circuit` are verified against independent mathematical
 references. This page records the conventions they implement, because most
 bugs in this area are convention bugs that leave the probabilities correct.

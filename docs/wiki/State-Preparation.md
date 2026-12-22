@@ -1,5 +1,9 @@
 # State-preparation isometry
 
+For a single reference covering this gate alongside coherent controls,
+Toffoli/CCZ/Fredkin, SWAP, RZZ, and the latest optimizer changes, see the
+[multi-qubit gate and decomposition guide](../gates-and-decompositions.md).
+
 `Isometry` is the "black box" node: one operation that loads a classical
 vector into a quantum register, `|0...0> -> |psi>`, which the compiler lowers
 later into native gates. It exists because writing that circuit by hand is the
