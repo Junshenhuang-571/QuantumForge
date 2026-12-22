@@ -69,8 +69,12 @@ includes, fixed and parameterized gates, user gate definitions, barriers,
 measurements, and conditional gates in the supported gate set.
 
 Supported operations include `id`, `x`, `y`, `z`, `h`, `s`, `sdg`, `t`,
-`tdg`, `rx`, `ry`, `rz`, `u1`, `u2`, `u3`, `cx`, `cz`, `swap`, `ccx`,
+`tdg`, `rx`, `ry`, `rz`, `rzz`, `u1`, `u2`, `u3`, `cx`, `cz`, `swap`, `ccx`,
 measurements, and supported local gate definitions. Barrier is a parser no-op.
+`rzz(theta) q[a], q[b]` is lowered exactly to `cx(a,b); rz(theta) b; cx(a,b)`.
+This makes a common Pauli-ZZ evolution explicit for QAOA cost layers and
+Hamiltonian simulation while keeping target lowering in the existing CX/CZ
+pipeline. The convention is `RZZ(theta) = exp(-i theta Z⊗Z/2)`.
 Reset is rejected because it requires measurement and conditional-X behavior
 not represented as a valid pure-state operation. QASM 3.0 features, including
 3.0 headers, gate modifiers, classical control flow, and unsupported

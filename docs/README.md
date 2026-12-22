@@ -13,6 +13,7 @@ Start here. Everything is either rendered from the source (rustdoc, on
 | run a verified optimizer comparison and inspect its self-contained report | [Reproducible optimizer experiment](optimizer-experiment-workflow.md) |
 | choose a simulation approach for larger circuits | [Scaling strategy and product roadmap](scaling-and-product-strategy.md) |
 | compare QuantumForge with established quantum platforms | [Product positioning and market comparison](product-positioning.md) |
+| evaluate credible research workflows in weather, finance, and biology | [Scientific workflows](scientific-workflows.md) |
 | browse the API with examples | <https://docs.rs/quantumforge> (every public item is documented) |
 | learn a subsystem in depth | the guides listed below |
 | run QAOA on hundreds of qubits | [MPS-based QAOA](wiki/MPS-QAOA.md) |
@@ -33,6 +34,7 @@ Start here. Everything is either rendered from the source (rustdoc, on
 ## Guides
 
 - [Quantum compiler](quantum-compiler.md) — typed IR, target profiles, lowering, placement, routing, scheduling, schemas, and limits
+- [Scientific workflows](scientific-workflows.md) — reproducible starting points and current limits for weather, finance, and biology
 - [Algorithms](wiki/Algorithms.md) — algorithm modules and how they fit together
 - [Architecture](wiki/Architecture.md) — module layout and data flow
 - [QEC codes](wiki/QEC-Codes.md) — stabilizer codes, encoders, decoders

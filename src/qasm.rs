@@ -8,6 +8,7 @@
 //! - `qreg name[size];` / `creg name[size];` declarations
 //! - Single-qubit gates: `x`, `y`, `z`, `h`, `s`, `sdg`, `t`, `tdg`, `rx`, `ry`, `rz`, `u1`, `u2`, `u3`, `id`
 //! - Two-qubit gates: `cx`, `cz`, `swap`
+//! - QuantumForge `rzz(theta)` extension, expanded to CX-RZ-CX
 //! - Three-qubit gates: `ccx` (Toffoli)
 //! - `measure q[i] -> c[j];`
 //! - `barrier q;`
@@ -139,7 +140,19 @@ fn is_gate_delimiter(c: char) -> bool {
 fn is_parameterized_gate(name: &str) -> bool {
     matches!(
         name,
-        "rx" | "Rx" | "ry" | "Ry" | "rz" | "Rz" | "u1" | "U1" | "u2" | "U2" | "u3" | "U3"
+        "rx" | "Rx"
+            | "ry"
+            | "Ry"
+            | "rz"
+            | "Rz"
+            | "rzz"
+            | "RZZ"
+            | "u1"
+            | "U1"
+            | "u2"
+            | "U2"
+            | "u3"
+            | "U3"
     )
 }
 
@@ -849,7 +862,7 @@ impl<'a> QasmParser<'a> {
         indices: &[usize],
     ) -> Result<(), QasmError> {
         let required_params = match name {
-            "rx" | "Rx" | "ry" | "Ry" | "rz" | "Rz" | "u1" | "U1" => 1,
+            "rx" | "Rx" | "ry" | "Ry" | "rz" | "Rz" | "rzz" | "RZZ" | "u1" | "U1" => 1,
             "u2" | "U2" => 2,
             "u3" | "U3" => 3,
             _ => {
@@ -866,10 +879,20 @@ impl<'a> QasmParser<'a> {
                 ),
             ));
         }
-        if indices.is_empty() {
+        let required_qubits = if matches!(name, "rzz" | "RZZ") { 2 } else { 1 };
+        if indices.len() != required_qubits {
             return Err(QasmError::new(
                 self.position,
-                format!("gate '{name}' requires a target qubit"),
+                format!(
+                    "gate '{name}' expects {required_qubits} qubit argument(s) but got {}",
+                    indices.len()
+                ),
+            ));
+        }
+        if required_qubits == 2 && indices[0] == indices[1] {
+            return Err(QasmError::new(
+                self.position,
+                format!("gate '{name}' requires distinct qubit arguments"),
             ));
         }
         match name {
@@ -881,6 +904,14 @@ impl<'a> QasmParser<'a> {
             }
             "rz" | "Rz" => {
                 self.circuit.push(Gate::Rz(params[0]), indices[0]);
+            }
+            "rzz" | "RZZ" => {
+                // RZZ(theta) = exp(-i theta Z⊗Z/2) = CX · RZ(theta) · CX.
+                // Circuit operations are applied in source order, so the
+                // rightmost CX is emitted first.
+                self.circuit.cnot(indices[0], indices[1]);
+                self.circuit.push(Gate::Rz(params[0]), indices[1]);
+                self.circuit.cnot(indices[0], indices[1]);
             }
             "u1" | "U1" => {
                 // u1(lambda) = Rz(lambda) up to global phase
@@ -1390,5 +1421,39 @@ ry(2*pi/3) q[0];
 "#;
         let circuit = parse_qasm(qasm).unwrap();
         assert_eq!(circuit.operations().len(), 1);
+    }
+
+    #[test]
+    fn rzz_lowers_to_exact_cnot_rz_cnot_evolution() {
+        use crate::{Complex64, StateVector};
+
+        let theta = std::f64::consts::PI / 3.0;
+        let qasm = format!("OPENQASM 2.0;\nqreg q[2];\nrzz({theta}) q[0], q[1];");
+        let circuit = parse_qasm(&qasm).unwrap();
+        assert_eq!(circuit.operations().len(), 3);
+
+        // RZZ(theta) = exp(-i theta ZZ/2). Prepare |++> to test both
+        // eigenvalue sectors and their relative phase in one assertion.
+        let mut input = StateVector::zero(2).unwrap();
+        input.apply(Gate::H, 0).unwrap();
+        input.apply(Gate::H, 1).unwrap();
+        let actual = circuit.run(input).unwrap();
+        let positive = Complex64::new(0.5 * (theta / 2.0).cos(), -0.5 * (theta / 2.0).sin());
+        let negative = Complex64::new(0.5 * (theta / 2.0).cos(), 0.5 * (theta / 2.0).sin());
+        for (index, expected) in [positive, negative, negative, positive].iter().enumerate() {
+            let observed = actual.amplitudes()[index];
+            assert!((observed.re - expected.re).abs() < 1e-12);
+            assert!((observed.im - expected.im).abs() < 1e-12);
+        }
+    }
+
+    #[test]
+    fn rzz_rejects_repeated_or_missing_operands() {
+        for qasm in [
+            "OPENQASM 2.0;\nqreg q[1];\nrzz(pi/2) q[0];",
+            "OPENQASM 2.0;\nqreg q[1];\nrzz(pi/2) q[0], q[0];",
+        ] {
+            assert!(parse_qasm(qasm).is_err(), "accepted invalid QASM: {qasm}");
+        }
     }
 }
