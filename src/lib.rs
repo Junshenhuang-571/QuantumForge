@@ -2826,6 +2826,18 @@ impl Circuit {
                 "controlled gate needs distinct control and target qubits".to_owned(),
             ));
         }
+        match gate {
+            Gate::I => return Ok(()),
+            Gate::X => {
+                self.cnot(control, target);
+                return Ok(());
+            }
+            Gate::Z => {
+                self.cz(control, target);
+                return Ok(());
+            }
+            _ => {}
+        }
         let (m00, m01, m10, m11) = gate.matrix();
         // Local bit 0 is the control and bit 1 is the target, matching the
         // isometry convention that local bit t maps to qubits[t].

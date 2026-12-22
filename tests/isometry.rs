@@ -106,15 +106,12 @@ fn the_decomposition_uses_only_native_gates() {
 }
 
 #[test]
-fn coherent_control_is_a_two_qubit_isometry_and_lowers_to_cnot() {
+fn coherent_control_x_uses_native_cnot_in_both_wire_orders() {
     for (control, target) in [(0, 1), (1, 0)] {
         let mut controlled = Circuit::new();
         controlled.push(Gate::H, control);
         controlled.controlled(Gate::X, control, target).unwrap();
-        assert!(matches!(
-            controlled.operations()[1],
-            CircuitOp::Isometry { .. }
-        ));
+        assert!(matches!(controlled.operations()[1], CircuitOp::Cnot { .. }));
 
         let mut cnot = Circuit::new();
         cnot.push(Gate::H, control);
@@ -122,25 +119,24 @@ fn coherent_control_is_a_two_qubit_isometry_and_lowers_to_cnot() {
         let expected = cnot.run(StateVector::zero(2).unwrap()).unwrap();
         let actual = controlled.run(StateVector::zero(2).unwrap()).unwrap();
         assert_eq!(actual.amplitudes(), expected.amplitudes());
-
-        let CircuitOp::Isometry { iso, qubits } = &controlled.operations()[1] else {
-            unreachable!()
-        };
-        let native = quantumforge::isometry::isometry_decomposition(iso, qubits).unwrap();
-        let mut lowered = Circuit::new();
-        lowered.push(Gate::H, control);
-        for op in native {
-            lowered.operations_mut().push(op);
-        }
-        let lowered = lowered.run(StateVector::zero(2).unwrap()).unwrap();
-        let fidelity = overlap(lowered.amplitudes(), expected.amplitudes()).powi(2);
-        assert!(
-            (fidelity - 1.0).abs() < 1e-9,
-            "control {control}, target {target}: fidelity {fidelity}; lowered {:?}, expected {:?}",
-            lowered.amplitudes(),
-            expected.amplitudes()
-        );
     }
+}
+
+#[test]
+fn coherent_control_z_uses_native_cz() {
+    let mut controlled = Circuit::new();
+    controlled.push(Gate::H, 0);
+    controlled.push(Gate::H, 1);
+    controlled.controlled(Gate::Z, 0, 1).unwrap();
+    assert!(matches!(controlled.operations()[2], CircuitOp::Cz { .. }));
+
+    let mut native = Circuit::new();
+    native.push(Gate::H, 0);
+    native.push(Gate::H, 1);
+    native.cz(0, 1);
+    let expected = native.run(StateVector::zero(2).unwrap()).unwrap();
+    let actual = controlled.run(StateVector::zero(2).unwrap()).unwrap();
+    assert_eq!(actual.amplitudes(), expected.amplitudes());
 }
 
 #[test]
