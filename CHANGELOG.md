@@ -11,11 +11,12 @@
   existing exact synthesis. They preserve superposition and are explicitly
   distinct from measurement-conditioned `if_classical_bit` feed-forward.
 - **Multi-controlled gates.** `Circuit::controlled_on(controls, gate, target)`
-  supports Toffoli and larger quantum controls as one validated isometry node,
-  with exact lowering to the current native gate set. The API rejects repeated
-  controls and control-target overlap, and reports dimension or allocation
-  failures. Dense matrix representation grows exponentially with control
-  count.
+  supports Toffoli and larger quantum controls. Toffoli uses 15 H/T/Tdg/CNOT
+  operations, CCZ uses H-Toffoli-H, and Fredkin uses two CNOTs around Toffoli.
+  Larger multi-controls stay as one validated isometry node and lower
+  through the exact synthesis. The API rejects repeated controls and
+  control-target overlap, and reports dimension or allocation failures. Dense
+  matrix representation grows exponentially with control count.
 - **Small dense complex linear algebra for synthesis.** `linalg` provides the
   pieces the isometry lowering needs and nothing more: an exact `SU(2)` complex
   Givens rotation, its `Rz-Ry-Rz` Euler angles, a one-bit `ascending_path`

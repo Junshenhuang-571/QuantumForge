@@ -2636,6 +2636,130 @@ pub fn chiral_phase_decomposition(theta: f64, control: usize, target: usize) -> 
     ]
 }
 
+fn validate_distinct_qubits(qubits: &[usize], gate_name: &str) -> Result<(), QuantumError> {
+    let distinct: std::collections::HashSet<_> = qubits.iter().copied().collect();
+    if distinct.len() != qubits.len() {
+        return Err(QuantumError::UnsupportedOperation(format!(
+            "{gate_name} requires distinct qubits"
+        )));
+    }
+    Ok(())
+}
+
+/// Returns an exact 15-operation decomposition of Toffoli using H, T, Tdg,
+/// and CNOT gates, in circuit execution order.
+pub fn toffoli_decomposition(
+    control_a: usize,
+    control_b: usize,
+    target: usize,
+) -> Result<Vec<CircuitOp>, QuantumError> {
+    validate_distinct_qubits(&[control_a, control_b, target], "Toffoli")?;
+    use CircuitOp::{Cnot, SingleQubit};
+    Ok(vec![
+        SingleQubit {
+            gate: Gate::H,
+            target,
+        },
+        Cnot {
+            control: control_b,
+            target,
+        },
+        SingleQubit {
+            gate: Gate::Tdg,
+            target,
+        },
+        Cnot {
+            control: control_a,
+            target,
+        },
+        SingleQubit {
+            gate: Gate::T,
+            target,
+        },
+        Cnot {
+            control: control_b,
+            target,
+        },
+        SingleQubit {
+            gate: Gate::Tdg,
+            target,
+        },
+        Cnot {
+            control: control_a,
+            target,
+        },
+        SingleQubit {
+            gate: Gate::T,
+            target: control_b,
+        },
+        SingleQubit {
+            gate: Gate::T,
+            target,
+        },
+        SingleQubit {
+            gate: Gate::H,
+            target,
+        },
+        Cnot {
+            control: control_a,
+            target: control_b,
+        },
+        SingleQubit {
+            gate: Gate::T,
+            target: control_a,
+        },
+        SingleQubit {
+            gate: Gate::Tdg,
+            target: control_b,
+        },
+        Cnot {
+            control: control_a,
+            target: control_b,
+        },
+    ])
+}
+
+/// Returns an exact CCZ decomposition: H, the 15-operation Toffoli
+/// decomposition, then H on the target, in circuit execution order.
+pub fn ccz_decomposition(
+    control_a: usize,
+    control_b: usize,
+    target: usize,
+) -> Result<Vec<CircuitOp>, QuantumError> {
+    let mut operations = Vec::with_capacity(17);
+    operations.push(CircuitOp::SingleQubit {
+        gate: Gate::H,
+        target,
+    });
+    operations.extend(toffoli_decomposition(control_a, control_b, target)?);
+    operations.push(CircuitOp::SingleQubit {
+        gate: Gate::H,
+        target,
+    });
+    Ok(operations)
+}
+
+/// Returns an exact Fredkin decomposition using three CNOTs and the Toffoli
+/// decomposition, in circuit execution order.
+pub fn fredkin_decomposition(
+    control: usize,
+    first: usize,
+    second: usize,
+) -> Result<Vec<CircuitOp>, QuantumError> {
+    validate_distinct_qubits(&[control, first, second], "Fredkin")?;
+    let mut operations = Vec::with_capacity(17);
+    operations.push(CircuitOp::Cnot {
+        control: first,
+        target: second,
+    });
+    operations.extend(toffoli_decomposition(control, second, first)?);
+    operations.push(CircuitOp::Cnot {
+        control: first,
+        target: second,
+    });
+    Ok(operations)
+}
+
 /// Applies one native gate of a [`chiral_phase_decomposition`] to a state vector.
 ///
 /// The decomposition emits only `CNOT` and `Rz`, so the match is total over what
@@ -2772,6 +2896,41 @@ impl Circuit {
     pub fn swap(&mut self, first: usize, second: usize) {
         self.operations.push(CircuitOp::Swap { first, second });
     }
+    /// Appends a Toffoli (CCX) gate using its exact H/T/CNOT decomposition.
+    pub fn toffoli(
+        &mut self,
+        control_a: usize,
+        control_b: usize,
+        target: usize,
+    ) -> Result<(), QuantumError> {
+        self.operations
+            .extend(toffoli_decomposition(control_a, control_b, target)?);
+        Ok(())
+    }
+    /// Appends a controlled-controlled-Z gate using an exact H/T/CNOT
+    /// decomposition.
+    pub fn ccz(
+        &mut self,
+        control_a: usize,
+        control_b: usize,
+        target: usize,
+    ) -> Result<(), QuantumError> {
+        self.operations
+            .extend(ccz_decomposition(control_a, control_b, target)?);
+        Ok(())
+    }
+    /// Appends a Fredkin (controlled-SWAP) gate using an exact H/T/CNOT
+    /// decomposition.
+    pub fn fredkin(
+        &mut self,
+        control: usize,
+        first: usize,
+        second: usize,
+    ) -> Result<(), QuantumError> {
+        self.operations
+            .extend(fredkin_decomposition(control, first, second)?);
+        Ok(())
+    }
     /// Appends a Chiral Phase Shift of angle `theta`.
     ///
     /// The rotation lands on `target` and is gated on `control` being `|0>`, so
@@ -2826,8 +2985,9 @@ impl Circuit {
     /// Appends a one-qubit gate controlled by every qubit in `controls` being
     /// `|1>`. The target is left unchanged for every other control pattern.
     ///
-    /// A one-control X or Z becomes a native CNOT or CZ. Other cases are kept
-    /// as one isometry node and can be lowered by the existing exact synthesis.
+    /// A one-control X or Z becomes a native CNOT or CZ; two-control X and Z
+    /// use Toffoli and CCZ decompositions. Other cases are kept as one isometry
+    /// node and can be lowered by the existing exact synthesis.
     /// The isometry representation grows exponentially with the number of
     /// controls, so allocation and dimension overflow are reported as errors.
     /// Control order determines local isometry bit order and does not change
@@ -2863,6 +3023,13 @@ impl Circuit {
                     self.cz(controls[0], target);
                     return Ok(());
                 }
+                _ => {}
+            }
+        }
+        if controls.len() == 2 {
+            match gate {
+                Gate::X => return self.toffoli(controls[0], controls[1], target),
+                Gate::Z => return self.ccz(controls[0], controls[1], target),
                 _ => {}
             }
         }

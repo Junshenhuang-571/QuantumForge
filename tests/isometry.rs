@@ -147,7 +147,21 @@ fn three_and_four_qubit_multi_controls_preserve_every_control_branch() {
     ] {
         let mut source = Circuit::new();
         source.controlled_on(&controls, Gate::X, target).unwrap();
-        assert!(matches!(source.operations(), [CircuitOp::Isometry { .. }]));
+        if num_qubits == 3 {
+            assert_eq!(
+                source.operations().len(),
+                15,
+                "Toffoli should use its native decomposition"
+            );
+            assert!(
+                source
+                    .operations()
+                    .iter()
+                    .all(|op| !matches!(op, CircuitOp::Isometry { .. }))
+            );
+        } else {
+            assert!(matches!(source.operations(), [CircuitOp::Isometry { .. }]));
+        }
 
         let input = generic_state(num_qubits, 0.91);
         let mut start = StateVector::zero(num_qubits).unwrap();
@@ -162,6 +176,72 @@ fn three_and_four_qubit_multi_controls_preserve_every_control_branch() {
             (fidelity - 1.0).abs() < 1e-9,
             "{num_qubits}-qubit multi-control lost equivalence: fidelity {fidelity}"
         );
+    }
+}
+
+#[test]
+fn toffoli_ccz_and_fredkin_decompositions_match_every_basis_state() {
+    for input in 0..8usize {
+        let mut start = StateVector::zero(3).unwrap();
+        start.amplitudes_mut()[0] = Complex64::ZERO;
+        start.amplitudes_mut()[input] = Complex64::ONE;
+
+        let mut toffoli = Circuit::new();
+        toffoli.toffoli(0, 1, 2).unwrap();
+        let output = toffoli.run(start.clone()).unwrap();
+        let expected_index = if input & 0b011 == 0b011 {
+            input ^ 0b100
+        } else {
+            input
+        };
+        for (index, amplitude) in output.amplitudes().iter().enumerate() {
+            let expected = if index == expected_index {
+                Complex64::ONE
+            } else {
+                Complex64::ZERO
+            };
+            assert!(
+                (*amplitude - expected).abs() < 1e-10,
+                "Toffoli input |{input:03b}> output |{index:03b}>: {amplitude:?}"
+            );
+        }
+
+        let mut ccz = Circuit::new();
+        ccz.ccz(0, 1, 2).unwrap();
+        let output = ccz.run(start.clone()).unwrap();
+        let expected_phase = if input == 0b111 { -1.0 } else { 1.0 };
+        assert!(
+            (output.amplitudes()[input] - Complex64::new(expected_phase, 0.0)).abs() < 1e-10,
+            "CCZ input |{input:03b}>: {:?}",
+            output.amplitudes()[input]
+        );
+        assert!(
+            output
+                .amplitudes()
+                .iter()
+                .enumerate()
+                .all(|(index, amp)| { index == input || *amp == Complex64::ZERO })
+        );
+
+        let mut fredkin = Circuit::new();
+        fredkin.fredkin(0, 1, 2).unwrap();
+        let output = fredkin.run(start).unwrap();
+        let expected_index = if input & 1 == 1 && ((input >> 1) & 1) != ((input >> 2) & 1) {
+            input ^ 0b110
+        } else {
+            input
+        };
+        for (index, amplitude) in output.amplitudes().iter().enumerate() {
+            let expected = if index == expected_index {
+                Complex64::ONE
+            } else {
+                Complex64::ZERO
+            };
+            assert!(
+                (*amplitude - expected).abs() < 1e-10,
+                "Fredkin input |{input:03b}> output |{index:03b}>: {amplitude:?}"
+            );
+        }
     }
 }
 
