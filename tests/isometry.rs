@@ -174,6 +174,41 @@ fn coherent_control_rejects_using_one_wire_as_both_operands() {
     assert!(circuit.operations().is_empty());
 }
 
+#[test]
+fn every_one_qubit_gate_survives_control_synthesis_and_typed_ir() {
+    let gates = [
+        Gate::I,
+        Gate::X,
+        Gate::Y,
+        Gate::Z,
+        Gate::H,
+        Gate::S,
+        Gate::Sdg,
+        Gate::T,
+        Gate::Tdg,
+        Gate::Rx(0.37),
+        Gate::Ry(-0.83),
+        Gate::Rz(1.21),
+    ];
+
+    for gate in gates {
+        let mut source = Circuit::new();
+        source.push(Gate::H, 0);
+        source.push(Gate::Ry(0.29), 1);
+        source.controlled(gate, 0, 1).unwrap();
+        let expected = source.run(StateVector::zero(2).unwrap()).unwrap();
+
+        let ir = quantumforge::quantum_ir::QuantumIr::from_circuit(&source, 2, 0)
+            .unwrap_or_else(|error| panic!("{gate:?} did not lower to typed IR: {error}"));
+        let lowered = ir.to_circuit().run(StateVector::zero(2).unwrap()).unwrap();
+        let fidelity = overlap(lowered.amplitudes(), expected.amplitudes()).powi(2);
+        assert!(
+            (fidelity - 1.0).abs() < 1e-9,
+            "controlled {gate:?} changed under typed IR lowering: fidelity {fidelity}"
+        );
+    }
+}
+
 /// The qubits named by the isometry need not be contiguous. The synthesis works
 /// on the local index, so `Prepare` on wires 1 and 3 of a 4-qubit register
 /// places the state on those wires and leaves the others at `|0>`.
