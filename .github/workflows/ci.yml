@@ -118,10 +118,10 @@ jobs:
       - name: Compile on MSRV
         run: cargo check --workspace --all-targets
 
-  # Feature-gated code paths (llvm, python, provider backends) are not exercised
-  # by the default-feature test matrix above. CUDA/GPU need an external toolkit
-  # and are intentionally excluded. These jobs prove the code compiles under
-  # each feature combination.
+  # Feature-gated code paths (llvm, python, provider backends, and CUDA FFI) are
+  # not exercised by the default-feature test matrix above. The `gpu` feature
+  # uses cudarc and needs CUDA toolkit headers, which are absent on hosted
+  # runners; these jobs compile-check the legacy CUDA FFI and other features.
   feature-compile:
     name: compile / ${{ matrix.features }}
     runs-on: ubuntu-latest
@@ -132,10 +132,7 @@ jobs:
           - llvm
           - python
           - rayon
-          # Neither CUDA feature is covered here: cudarc's build script probes
-          # for `include/cuda.h` at build time, so `gpu` needs the toolkit
-          # headers even though it loads the driver dynamically at runtime.
-          # `cuda` additionally links libcuda. Both must be compiled locally.
+          - cuda
           - ibm
           - ionq
           - rigetti
@@ -160,6 +157,10 @@ jobs:
 
       - name: Clippy with features
         run: cargo clippy --no-default-features --features "${{ matrix.features }}" --lib -- -D warnings
+
+      - name: Compile CUDA circuit tests without linking a driver
+        if: matrix.features == 'cuda'
+        run: cargo check --no-default-features --features cuda --lib --test quantum_core
 
   # Supply-chain check: cargo-audit scans Cargo.lock against the RustSec
   # advisory database. Kept as its own job so a new advisory does not fail the

@@ -1028,7 +1028,8 @@ impl CudaBackend {
         circuit: &Circuit,
     ) -> Result<DensityMatrix, CudaError> {
         let mut density = self.upload_density(initial)?;
-        for operation in circuit.operations() {
+        let operations = lower_cuda_operations(circuit)?;
+        for operation in &operations {
             match *operation {
                 CircuitOp::SingleQubit { gate, target } => density.apply_gate(gate, target)?,
                 CircuitOp::Cnot { control, target } => density.apply_cnot(control, target)?,
@@ -1039,6 +1040,9 @@ impl CudaBackend {
                     return Err(CudaError::Quantum(
                         QuantumError::OperationRequiresShotExecution,
                     ));
+                }
+                CircuitOp::ChiralPhase { .. } | CircuitOp::Isometry { .. } => {
+                    return Err(cuda_lowering_invariant_error());
                 }
             }
         }
@@ -1053,7 +1057,8 @@ impl CudaBackend {
         circuit: &Circuit,
     ) -> Result<StateVector, CudaError> {
         let mut device_state = self.upload(&state)?;
-        for operation in circuit.operations() {
+        let operations = lower_cuda_operations(circuit)?;
+        for operation in &operations {
             match *operation {
                 CircuitOp::SingleQubit { gate, target } => {
                     device_state.apply_gate(gate, target)?;
@@ -1077,6 +1082,9 @@ impl CudaBackend {
                         QuantumError::OperationRequiresShotExecution,
                     ));
                 }
+                CircuitOp::ChiralPhase { .. } | CircuitOp::Isometry { .. } => {
+                    return Err(cuda_lowering_invariant_error());
+                }
             }
         }
         device_state.download()
@@ -1095,8 +1103,9 @@ impl CudaBackend {
         if shots == 0 {
             return Err(CudaError::Quantum(QuantumError::InvalidShotCount));
         }
+        let operations = lower_cuda_operations(circuit)?;
         let mut classical_width = 0;
-        for operation in circuit.operations() {
+        for operation in &operations {
             match operation {
                 CircuitOp::Measure { classical_bit, .. }
                 | CircuitOp::ConditionalSingleQubit { classical_bit, .. } => {
@@ -1122,7 +1131,7 @@ impl CudaBackend {
         for _ in 0..shots {
             state.copy_from_device(&original)?;
             let mut classical = vec![0; classical_width];
-            for operation in circuit.operations() {
+            for operation in &operations {
                 match *operation {
                     CircuitOp::SingleQubit { gate, target } => state.apply_gate(gate, target)?,
                     CircuitOp::Cnot { control, target } => state.apply_cnot(control, target)?,
@@ -1143,6 +1152,9 @@ impl CudaBackend {
                         }
                     }
                     CircuitOp::Channel { .. } => unreachable!("channels were rejected above"),
+                    CircuitOp::ChiralPhase { .. } | CircuitOp::Isometry { .. } => {
+                        return Err(cuda_lowering_invariant_error());
+                    }
                 }
             }
             *counts.entry(classical).or_insert(0) += 1;
@@ -1164,6 +1176,7 @@ impl CudaBackend {
         if shots == 0 {
             return Err(CudaError::Quantum(QuantumError::InvalidShotCount));
         }
+        let operations = lower_cuda_operations(circuit)?;
         let total_amplitudes = initial_state
             .amplitudes()
             .len()
@@ -1173,7 +1186,7 @@ impl CudaBackend {
         let mut classical_width = 0;
         let mut random_operation_count = 0usize;
         let mut has_noise = false;
-        for operation in circuit.operations() {
+        for operation in &operations {
             match operation {
                 CircuitOp::Measure { classical_bit, .. } => {
                     if *classical_bit >= 4096 {
@@ -1220,7 +1233,7 @@ impl CudaBackend {
         let mut batch = self.upload_batch(&initial_states)?;
         let mut classical = vec![vec![0u8; classical_width]; shots];
         let mut random_operation_index = 0;
-        for operation in circuit.operations() {
+        for operation in &operations {
             match *operation {
                 CircuitOp::SingleQubit { gate, target } => batch.apply_gate(gate, target)?,
                 CircuitOp::Cnot { control, target } => batch.apply_cnot(control, target)?,
@@ -1258,6 +1271,9 @@ impl CudaBackend {
                     batch.apply_channel_trajectory_with_uniforms(channel, target, &uniforms)?;
                     random_operation_index += 1;
                 }
+                CircuitOp::ChiralPhase { .. } | CircuitOp::Isometry { .. } => {
+                    return Err(cuda_lowering_invariant_error());
+                }
             }
         }
         batch.synchronize()?;
@@ -1272,6 +1288,40 @@ impl CudaBackend {
     pub fn device_ordinal(&self) -> i32 {
         self.inner.device
     }
+}
+
+/// Lower the high-level operations that CUDA does not implement as dedicated
+/// kernels into the same native single- and two-qubit operations used by the
+/// CPU compiler. This keeps GPU circuit execution semantically aligned with
+/// QASM and typed-IR lowering.
+fn lower_cuda_operations(circuit: &Circuit) -> Result<Vec<CircuitOp>, CudaError> {
+    let mut operations = Vec::new();
+    for operation in circuit.operations() {
+        match operation {
+            CircuitOp::ChiralPhase {
+                theta,
+                control,
+                target,
+            } => operations.extend(crate::chiral_phase_decomposition(*theta, *control, *target)),
+            CircuitOp::Isometry { iso, qubits } => {
+                let lowered =
+                    crate::isometry::isometry_decomposition(iso, qubits).map_err(|error| {
+                        CudaError::Quantum(QuantumError::UnsupportedOperation(format!(
+                            "CUDA could not lower isometry: {error}"
+                        )))
+                    })?;
+                operations.extend(lowered);
+            }
+            other => operations.push(other.clone()),
+        }
+    }
+    Ok(operations)
+}
+
+fn cuda_lowering_invariant_error() -> CudaError {
+    CudaError::Quantum(QuantumError::UnsupportedOperation(
+        "a high-level operation remained after CUDA circuit lowering".to_owned(),
+    ))
 }
 
 impl CudaDeviceState {
@@ -1947,7 +1997,8 @@ impl CudaDeviceStateBatch {
     /// batch. Measurement, classically conditioned operations, and noise
     /// channels are rejected.
     pub fn run_circuit(&mut self, circuit: &Circuit) -> Result<(), CudaError> {
-        for operation in circuit.operations() {
+        let operations = lower_cuda_operations(circuit)?;
+        for operation in &operations {
             match *operation {
                 CircuitOp::SingleQubit { gate, target } => self.apply_gate(gate, target)?,
                 CircuitOp::Cnot { control, target } => self.apply_cnot(control, target)?,
@@ -1962,6 +2013,9 @@ impl CudaDeviceStateBatch {
                     return Err(CudaError::Quantum(
                         QuantumError::OperationRequiresShotExecution,
                     ));
+                }
+                CircuitOp::ChiralPhase { .. } | CircuitOp::Isometry { .. } => {
+                    return Err(cuda_lowering_invariant_error());
                 }
             }
         }
