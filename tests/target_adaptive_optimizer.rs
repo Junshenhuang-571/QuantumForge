@@ -1,8 +1,8 @@
 use quantumforge::Circuit;
 use quantumforge::optimizer::{CircuitCostModel, CouplingMap};
 use quantumforge::target::{
-    EntanglerBasis, TargetAdaptiveConfig, TargetAdaptiveError, TargetCalibration, TargetProfile,
-    adaptive_optimize_for_target,
+    EntanglerBasis, TargetAdaptiveConfig, TargetAdaptiveError, TargetCalibration,
+    TargetDurationModel, TargetProfile, adaptive_optimize_for_target,
 };
 
 fn line_target() -> TargetProfile {
@@ -66,4 +66,37 @@ fn adaptive_target_search_accounts_for_basis_expansion() {
         adaptive_optimize_for_target(&circuit, &target, &TargetAdaptiveConfig::default()).unwrap();
     assert_eq!(result.selected_native_profile.cz_gates, 1);
     assert!(result.selected_native_profile.single_qubit_gates >= 2);
+}
+
+#[test]
+fn dependency_duration_estimate_overlaps_disjoint_native_gates() {
+    let target = TargetProfile::new(CouplingMap::linear(2), EntanglerBasis::Cnot).unwrap();
+    let mut circuit = Circuit::new();
+    circuit.push(quantumforge::Gate::H, 0);
+    circuit.push(quantumforge::Gate::H, 1);
+    let config = TargetAdaptiveConfig {
+        calibration: TargetCalibration {
+            one_qubit_duration: 1.0,
+            two_qubit_duration: 4.0,
+            one_qubit_error_rate: 0.0,
+            two_qubit_error_rate: 0.0,
+        },
+        duration_model: TargetDurationModel::QubitDependency,
+        duration_weight: 1.0,
+        ..TargetAdaptiveConfig::default()
+    };
+    let result = adaptive_optimize_for_target(&circuit, &target, &config).unwrap();
+    assert_eq!(result.duration_model, TargetDurationModel::QubitDependency);
+    assert_eq!(result.original_estimated_duration, 1.0);
+    assert_eq!(result.selected_estimated_duration, 1.0);
+    let serial = adaptive_optimize_for_target(
+        &circuit,
+        &target,
+        &TargetAdaptiveConfig {
+            duration_model: TargetDurationModel::SerialSum,
+            ..config
+        },
+    )
+    .unwrap();
+    assert_eq!(serial.original_estimated_duration, 2.0);
 }

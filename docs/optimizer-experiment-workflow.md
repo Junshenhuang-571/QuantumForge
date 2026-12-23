@@ -60,9 +60,9 @@ execute on hardware. `adaptive_optimize_for_target` lowers each verified
 logical candidate through placement, routing, and supported basis lowering,
 then scores the resulting native circuit. Its no-fault probability assumes
 independent identical error rates within each gate class; duration is a serial
-sum rather than a scheduled duration. Exact equivalence is limited to
-supported unitary operations on at most ten qubits, and state preparation
-isometries are not whole-register unitary candidates. For hardware studies,
+sum or a qubit-dependency critical path rather than a pulse schedule. Exact
+equivalence is limited to supported unitary operations on at most ten qubits,
+and state preparation isometries are not whole-register unitary candidates. For hardware studies,
 use the same circuit set, topology, native gates, objective, and random-seed
 policy in established transpilers; publish compile time, equivalence,
 two-qubit count, depth, and noise assumptions together. The
@@ -74,15 +74,19 @@ the research benchmarks that remain.
 The Rust API `quantumforge::target::adaptive_optimize_for_target` accepts a
 `Circuit`, a validated `TargetProfile`, and `TargetAdaptiveConfig`. Configure
 `resource_cost` for native operation/depth weights, `calibration` for one- and
-two-qubit durations and error probabilities, `duration_weight` for the serial
-duration contribution, and `minimum_success_probability` for a hard modeled
-floor. The returned result includes the selected logical circuit, lowered
-program and mapping, original and selected native resource profiles, modeled
-probabilities, serial durations, cost values, and exact-equivalence candidate
-count. Unsupported target operations fail with a target-lowering error instead
-of being counted as if they were native. The CLI exposes this path as
-`optimize QUBITS adaptive --target-profile PROFILE.json`, with optional
-`--gate-duration`, `--duration-weight`, `--gate-error`, and `--min-success`.
+two-qubit durations and error probabilities, `duration_model` to choose how
+those durations combine into the estimated circuit time (`SerialSum`, the
+default, or `QubitDependency`, a critical path over qubit-sharing dependencies),
+`duration_weight` for the duration contribution, and
+`minimum_success_probability` for a hard modeled floor. The returned result
+includes the selected logical circuit, lowered program and mapping, original and
+selected native resource profiles, modeled probabilities, durations under the
+selected model, the model that produced them, cost values, and
+exact-equivalence candidate count. Unsupported target operations fail with a
+target-lowering error instead of being counted as if they were native. The CLI
+exposes this path as `optimize QUBITS adaptive --target-profile PROFILE.json`,
+with optional `--gate-duration`, `--duration-model`, `--duration-weight`,
+`--gate-error`, and `--min-success`.
 Its JSON stdout is a `LoweredProgram` artifact; its report retains the logical
 candidate and target mapping when QASM is selected as stdout output.
 

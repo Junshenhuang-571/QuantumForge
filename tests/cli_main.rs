@@ -331,6 +331,8 @@ fn adaptive_optimize_accepts_target_profile_and_reports_native_result() {
             "--gate-duration",
             "0.02",
             "0.2",
+            "--duration-model",
+            "dependency",
             "--duration-weight",
             "1",
             "--min-success",
@@ -357,6 +359,10 @@ fn adaptive_optimize_accepts_target_profile_and_reports_native_result() {
     assert_eq!(report["schema_version"], 4);
     assert_eq!(report["optimization_mode"], "adaptive_target");
     assert_eq!(report["calibration_assumptions"]["duration_weight"], 1.0);
+    assert_eq!(
+        report["calibration_assumptions"]["duration_model"],
+        "qubit_dependency"
+    );
     assert_eq!(report["native_resources"]["selected"]["two_qubit_gates"], 0);
     assert_eq!(
         report["equivalence"]["status"],

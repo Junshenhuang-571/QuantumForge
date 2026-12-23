@@ -407,6 +407,19 @@ pub struct TargetCalibration {
     pub two_qubit_error_rate: f64,
 }
 
+/// Approximation used to combine native gate durations into a circuit time.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TargetDurationModel {
+    /// Add the duration of every native gate in program order.
+    #[default]
+    SerialSum,
+    /// Schedule disjoint operations concurrently and return the dependency
+    /// critical path. This ignores pulse conflicts and device-specific
+    /// scheduling constraints beyond shared qubits.
+    QubitDependency,
+}
+
 impl Default for TargetCalibration {
     fn default() -> Self {
         Self {
@@ -425,7 +438,10 @@ pub struct TargetAdaptiveConfig {
     pub resource_cost: CircuitCostModel,
     /// Gate-class duration and error assumptions.
     pub calibration: TargetCalibration,
-    /// Nonnegative multiplier for estimated serial gate duration.
+    /// How gate durations are combined into the estimated circuit time.
+    pub duration_model: TargetDurationModel,
+    /// Nonnegative multiplier for the estimated gate duration under
+    /// `duration_model`.
     pub duration_weight: f64,
     /// Minimum modeled no-fault probability required for selection.
     pub minimum_success_probability: f64,
@@ -438,6 +454,7 @@ impl Default for TargetAdaptiveConfig {
         Self {
             resource_cost: CircuitCostModel::default(),
             calibration: TargetCalibration::default(),
+            duration_model: TargetDurationModel::SerialSum,
             duration_weight: 0.0,
             minimum_success_probability: 0.0,
             equivalence_tolerance: 1e-10,
@@ -462,10 +479,12 @@ pub struct TargetAdaptiveResult {
     pub original_cost: f64,
     /// Selected candidate objective value.
     pub selected_cost: f64,
-    /// Estimated serial duration of the original native circuit.
+    /// Estimated duration of the original native circuit under `duration_model`.
     pub original_estimated_duration: f64,
-    /// Estimated serial duration of the selected native circuit.
+    /// Estimated duration of the selected native circuit under `duration_model`.
     pub selected_estimated_duration: f64,
+    /// Duration-combination model used for both estimates.
+    pub duration_model: TargetDurationModel,
     /// Modeled no-fault probability of the original native circuit.
     pub original_success_probability: f64,
     /// Modeled no-fault probability of the selected native circuit.
@@ -514,8 +533,9 @@ impl Error for TargetAdaptiveError {}
 /// Candidate scoring uses the emitted native resource profile, the supplied
 /// gate-class durations, and an independent per-gate no-fault model. Thus
 /// routing swaps and native-basis expansion affect both cost and estimated
-/// reliability. Duration is a serial gate-sum estimate, not scheduled wall
-/// time. Equivalence is exhaustive on the logical circuit and supports up to
+/// reliability. Duration is either a serial sum or a qubit-dependency critical
+/// path; neither is a pulse schedule or device wall-time guarantee. Equivalence
+/// is exhaustive on the logical circuit and supports up to
 /// ten qubits; target-lowerable operations are limited to the typed IR subset.
 pub fn adaptive_optimize_for_target(
     circuit: &crate::Circuit,
@@ -568,10 +588,7 @@ pub fn adaptive_optimize_for_target(
     let score = |program: &LoweredProgram| -> Result<(CircuitCostProfile, f64, f64, f64), TargetAdaptiveError> {
         let native = program.ir().to_circuit();
         let profile = CircuitCostProfile::from_circuit(&native);
-        let duration = (profile.single_qubit_gates + profile.t_gates + profile.tdg_gates) as f64
-            * calibration.one_qubit_duration
-            + (profile.cnot_gates + profile.cz_gates + profile.swap_gates) as f64
-                * calibration.two_qubit_duration;
+        let duration = estimate_native_duration(&native, calibration, config.duration_model);
         let cost = config.resource_cost.estimate(&profile)
             .map_err(|_| TargetAdaptiveError::InvalidConfig("resource_cost"))?
             + config.duration_weight * duration;
@@ -649,6 +666,7 @@ pub fn adaptive_optimize_for_target(
         original_estimated_duration,
         selected_estimated_duration: selected_duration
             .ok_or(TargetAdaptiveError::NoCandidateMeetsThreshold)?,
+        duration_model: config.duration_model,
         original_success_probability,
         selected_success_probability: selected_probability
             .ok_or(TargetAdaptiveError::NoCandidateMeetsThreshold)?,
@@ -656,6 +674,64 @@ pub fn adaptive_optimize_for_target(
         selected_rewrites,
         applied,
     })
+}
+
+fn estimate_native_duration(
+    circuit: &crate::Circuit,
+    calibration: TargetCalibration,
+    model: TargetDurationModel,
+) -> f64 {
+    use CircuitOp::{
+        Channel, ChiralPhase, Cnot, ConditionalSingleQubit, Cz, Isometry, Measure, SingleQubit,
+        Swap,
+    };
+
+    let operation_resources = circuit
+        .operations()
+        .iter()
+        .map(|operation| match operation {
+            SingleQubit { target, .. }
+            | Channel { target, .. }
+            | Measure { target, .. }
+            | ConditionalSingleQubit { target, .. } => {
+                (vec![*target], calibration.one_qubit_duration)
+            }
+            Cnot { control, target } => (vec![*control, *target], calibration.two_qubit_duration),
+            Cz { first, second } | Swap { first, second } => {
+                (vec![*first, *second], calibration.two_qubit_duration)
+            }
+            ChiralPhase {
+                control, target, ..
+            } => (vec![*control, *target], calibration.two_qubit_duration),
+            Isometry { qubits, .. } => (
+                qubits.clone(),
+                if qubits.len() > 1 {
+                    calibration.two_qubit_duration
+                } else {
+                    calibration.one_qubit_duration
+                },
+            ),
+        });
+    match model {
+        TargetDurationModel::SerialSum => operation_resources.map(|(_, duration)| duration).sum(),
+        TargetDurationModel::QubitDependency => {
+            let mut completion = vec![0.0; circuit.num_qubits()];
+            for (resources, duration) in operation_resources {
+                let start = resources
+                    .iter()
+                    .filter_map(|qubit| completion.get(*qubit))
+                    .copied()
+                    .fold(0.0, f64::max);
+                let finish = start + duration;
+                for qubit in resources {
+                    if let Some(time) = completion.get_mut(qubit) {
+                        *time = finish;
+                    }
+                }
+            }
+            completion.into_iter().fold(0.0, f64::max)
+        }
+    }
 }
 
 impl PartialEq for LoweredProgram {

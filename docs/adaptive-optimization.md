@@ -71,21 +71,27 @@ The same verified search can score candidates after target lowering:
 ```sh
 quantumforge optimize 3 adaptive \
   --target-profile device.json \
-  --gate-duration 0.02 0.2 --duration-weight 1 \
+  --gate-duration 0.02 0.2 --duration-weight 1 --duration-model dependency \
   --gate-error 0.001 0.01 --min-success 0.95 \
   --input circuit.qasm --report target-run.json --format qasm > native.qasm
 ```
 
 `device.json` uses the `TargetProfile` schema accepted by `quantumforge compile
---target`. The report includes the target, flat one-/two-qubit assumptions,
-native before/after resource profiles, estimated serial durations and no-fault
-probabilities, candidate count, and lowered program with mapping. JSON stdout
-is a `LoweredProgram` artifact; QASM stdout is the lowered native circuit, and
-the report retains mapping metadata. Without `--gate-error`, the CLI uses zero
-gate error. With it, the estimate assumes identical independent error within
-each arity class. The duration is a serial gate sum and excludes scheduling,
-readout, leakage, correlated error, and calibration uncertainty. Treat these
-values as objective inputs and estimates, not hardware guarantees.
+--target`. The report includes the target, flat one-/two-qubit assumptions, the
+chosen duration model, native before/after resource profiles, estimated
+durations and no-fault probabilities, candidate count, and lowered program with
+mapping. JSON stdout is a `LoweredProgram` artifact; QASM stdout is the lowered
+native circuit, and the report retains mapping metadata. Without `--gate-error`,
+the CLI uses zero gate error. With it, the estimate assumes identical independent
+error within each arity class. Duration defaults to a serial gate sum;
+`--duration-model dependency` instead schedules operations that touch disjoint
+qubits concurrently and reports the qubit-dependency critical path, so a wide
+circuit scores closer to its wall-clock span than to its gate count. The
+critical-path model is a schedule-free approximation: it ignores pulse
+conflicts, connectivity beyond shared qubits, and any device-specific
+constraints. Either model excludes readout, leakage, correlated error, and
+calibration uncertainty. Treat these values as objective inputs and estimates,
+not hardware guarantees.
 
 This compiler search is distinct from `chemistry::adapt_vqe`, which grows a
 variational ansatz from a chemistry operator pool. Target-aware search is

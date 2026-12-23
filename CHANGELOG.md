@@ -19,11 +19,18 @@
   selected circuit provenance.
 - **Target-aware adaptive compilation API.** `adaptive_optimize_for_target`
   routes and lowers each verified rewrite candidate before scoring native
-  resources, serial gate-class duration, and an independent gate-error proxy.
+  resources, gate-class duration, and an independent gate-error proxy.
   Results include the lowered program, mapping, input/output native profiles,
   objective values, probabilities, and candidate counts. The estimates are
   explicitly model-based; calibration ingestion and scheduled duration are not
   included.
+- **Duration model for target-aware scoring.** `TargetAdaptiveConfig.duration_model`
+  and `--duration-model serial|dependency` choose how gate durations combine
+  into the estimated circuit time: the serial gate sum (default) or a
+  qubit-dependency critical path that overlaps operations on disjoint qubits.
+  The selected model is reported in `TargetAdaptiveResult.duration_model` and in
+  the CLI report's calibration assumptions. Neither model is a pulse schedule or
+  a device wall-time guarantee.
 - **Target-aware adaptive CLI.** `optimize QUBITS adaptive --target-profile`
   exposes native-circuit scoring to command-line workflows. Optional duration
   and error assumptions feed the objective/floor, JSON output is a lowered

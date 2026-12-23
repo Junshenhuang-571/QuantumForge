@@ -13,7 +13,8 @@ use quantumforge::parser::parse_scalar_expr;
 use quantumforge::quantum::{HilbertSpace, Ket, Observable, Operator};
 use quantumforge::simulation_plan::estimate_dense_memory;
 use quantumforge::target::{
-    TargetAdaptiveConfig, TargetCalibration, TargetProfile, adaptive_optimize_for_target,
+    TargetAdaptiveConfig, TargetCalibration, TargetDurationModel, TargetProfile,
+    adaptive_optimize_for_target,
 };
 use quantumforge::{
     Circuit, DensityMatrix, Gate, NoiseChannel, ParameterizedCircuit, QmlTrainingConfig,
@@ -172,6 +173,7 @@ struct TargetAdaptiveCliOptions<'a> {
     minimum_success_probability: f64,
     calibration: TargetCalibration,
     duration_weight: f64,
+    duration_model: TargetDurationModel,
     input_path: Option<&'a str>,
     report_path: Option<&'a str>,
     output_format: &'a str,
@@ -182,7 +184,7 @@ fn run_optimize(args: &[String]) {
     let result = (|| {
         if args.len() < 3 {
             return Err(
-                "usage: quantumforge optimize QUBITS all|conservative|adaptive [--gate-error ONE_QUBIT_RATE TWO_QUBIT_RATE] [--min-success PROBABILITY] [--gate-duration ONE_QUBIT TWO_QUBIT] [--duration-weight WEIGHT] [--target-profile FILE | --line | --topology FILE] [--verify [--compare]] [--thermal T1 T2 BETA_DELTA ONE_QUBIT_TIME TWO_QUBIT_TIME] [--input FILE] [--format json|qasm] [--report FILE] [--force] [Circuit[...]]"
+                "usage: quantumforge optimize QUBITS all|conservative|adaptive [--gate-error ONE_QUBIT_RATE TWO_QUBIT_RATE] [--min-success PROBABILITY] [--gate-duration ONE_QUBIT TWO_QUBIT] [--duration-model serial|dependency] [--duration-weight WEIGHT] [--target-profile FILE | --line | --topology FILE] [--verify [--compare]] [--thermal T1 T2 BETA_DELTA ONE_QUBIT_TIME TWO_QUBIT_TIME] [--input FILE] [--format json|qasm] [--report FILE] [--force] [Circuit[...]]"
                     .to_owned(),
             );
         }
@@ -211,6 +213,7 @@ fn run_optimize(args: &[String]) {
         let mut minimum_success_probability = 0.0;
         let mut gate_durations = TargetCalibration::default();
         let mut duration_weight = 0.0;
+        let mut duration_model = TargetDurationModel::SerialSum;
         let mut target_duration_options = false;
         let mut compare_modes = false;
         let mut force_overwrite = false;
@@ -316,6 +319,24 @@ fn run_optimize(args: &[String]) {
                         })?
                         .parse::<f64>()
                         .map_err(|_| "--duration-weight must be a number".to_owned())?;
+                }
+                "--duration-model" => {
+                    target_duration_options = true;
+                    index += 1;
+                    duration_model = match args.get(index).map(String::as_str) {
+                        Some("serial") => TargetDurationModel::SerialSum,
+                        Some("dependency") => TargetDurationModel::QubitDependency,
+                        Some(_) => {
+                            return Err(
+                                "--duration-model must be 'serial' or 'dependency'".to_owned()
+                            );
+                        }
+                        None => {
+                            return Err(
+                                "--duration-model requires 'serial' or 'dependency'".to_owned()
+                            );
+                        }
+                    };
                 }
                 "--min-success" => {
                     index += 1;
@@ -444,6 +465,7 @@ fn run_optimize(args: &[String]) {
                     minimum_success_probability,
                     calibration: gate_durations,
                     duration_weight,
+                    duration_model,
                     input_path,
                     report_path,
                     output_format,
@@ -453,7 +475,8 @@ fn run_optimize(args: &[String]) {
         }
         if target_duration_options {
             return Err(
-                "--gate-duration and --duration-weight require --target-profile".to_owned(),
+                "--gate-duration, --duration-model and --duration-weight require --target-profile"
+                    .to_owned(),
             );
         }
         let coupling_map = if use_line_topology {
@@ -890,6 +913,7 @@ fn run_target_adaptive(
         minimum_success_probability,
         mut calibration,
         duration_weight,
+        duration_model,
         input_path,
         report_path,
         output_format,
@@ -911,6 +935,7 @@ fn run_target_adaptive(
         &target,
         &TargetAdaptiveConfig {
             calibration,
+            duration_model,
             duration_weight,
             minimum_success_probability,
             equivalence_tolerance: 1e-9,
@@ -954,8 +979,12 @@ fn run_target_adaptive(
                 "one_qubit_error_rate": calibration.one_qubit_error_rate,
                 "two_qubit_error_rate": calibration.two_qubit_error_rate,
                 "duration_weight": duration_weight,
+                "duration_model": match duration_model {
+                    TargetDurationModel::SerialSum => "serial_sum",
+                    TargetDurationModel::QubitDependency => "qubit_dependency",
+                },
                 "minimum_success_probability": minimum_success_probability,
-                "model_scope": "independent identical per-gate error rates; serial duration sum; excludes readout, leakage, correlated errors, scheduling, and calibration uncertainty",
+                "model_scope": "independent identical per-gate error rates; duration from the selected duration_model above (serial sum or qubit-dependency critical path); excludes readout, leakage, correlated errors, pulse scheduling, and calibration uncertainty",
             },
             "candidate_search": {
                 "verified_candidates": adaptive.verified_candidates,
@@ -2075,7 +2104,7 @@ fn print_help() {
         "       quantumforge compile --input FILE|- [--output FILE|-] [--target PROFILE.json] [--schedule] [--no-optimize] [--force]"
     );
     println!(
-        "       quantumforge optimize QUBITS all|conservative|adaptive [--gate-error ONE_QUBIT_RATE TWO_QUBIT_RATE] [--min-success PROBABILITY] [--gate-duration ONE_QUBIT TWO_QUBIT] [--duration-weight WEIGHT] [--target-profile FILE | --line | --topology FILE] [--verify [--compare]] [--thermal T1 T2 BETA_DELTA ONE_QUBIT_TIME TWO_QUBIT_TIME] [--input FILE] [--format json|qasm] [--report FILE] [--force] [Circuit[...]]"
+        "       quantumforge optimize QUBITS all|conservative|adaptive [--gate-error ONE_QUBIT_RATE TWO_QUBIT_RATE] [--min-success PROBABILITY] [--gate-duration ONE_QUBIT TWO_QUBIT] [--duration-model serial|dependency] [--duration-weight WEIGHT] [--target-profile FILE | --line | --topology FILE] [--verify [--compare]] [--thermal T1 T2 BETA_DELTA ONE_QUBIT_TIME TWO_QUBIT_TIME] [--input FILE] [--format json|qasm] [--report FILE] [--force] [Circuit[...]]"
     );
     #[cfg(feature = "llvm")]
     println!("       quantumforge llvm-ir EXPR");
