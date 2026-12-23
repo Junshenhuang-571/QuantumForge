@@ -790,7 +790,7 @@ pub enum EquivalenceCheckError {
     },
     /// The requested amplitude tolerance is not finite and positive.
     InvalidTolerance,
-    /// A circuit contains a measurement, conditional operation, or noise channel.
+    /// A circuit contains a non-unitary operation or rectangular isometry.
     UnsupportedOperation,
     /// A circuit could not be simulated on a computational-basis input.
     Simulation(String),
@@ -808,7 +808,7 @@ impl std::fmt::Display for EquivalenceCheckError {
             }
             Self::UnsupportedOperation => write!(
                 f,
-                "equivalence checking currently supports unitary gates only; measurements, conditional gates, and noise channels are unsupported"
+                "equivalence checking supports unitary operations only; measurements, classical conditions, channels, and rectangular isometries are unsupported"
             ),
             Self::Simulation(error) => write!(f, "could not simulate a basis state: {error}"),
         }
@@ -822,8 +822,9 @@ impl std::error::Error for EquivalenceCheckError {}
 /// One global phase is allowed across the full unitary matrix. The check is
 /// exact up to floating-point simulation and the caller's absolute amplitude
 /// tolerance. It is intentionally bounded to ten qubits (at most 1024 basis
-/// states) and rejects measurements, conditional operations, and noise
-/// channels rather than silently checking only part of a circuit.
+/// states). It supports ordinary gates, chiral phase gates, and square unitary
+/// isometries. It rejects measurements, classical conditions, channels, and
+/// rectangular isometries rather than silently checking only part of a circuit.
 pub fn verify_unitary_equivalent(
     reference: &Circuit,
     candidate: &Circuit,
@@ -841,15 +842,20 @@ pub fn verify_unitary_equivalent(
         return Err(EquivalenceCheckError::InvalidTolerance);
     }
     let is_unitary = |circuit: &Circuit| {
-        circuit.operations().iter().all(|operation| {
-            matches!(
-                operation,
+        circuit
+            .operations()
+            .iter()
+            .all(|operation| match operation {
                 CircuitOp::SingleQubit { .. }
-                    | CircuitOp::Cnot { .. }
-                    | CircuitOp::Cz { .. }
-                    | CircuitOp::Swap { .. }
-            )
-        })
+                | CircuitOp::Cnot { .. }
+                | CircuitOp::Cz { .. }
+                | CircuitOp::Swap { .. }
+                | CircuitOp::ChiralPhase { .. } => true,
+                CircuitOp::Isometry { iso, .. } => iso.input_qubits() == iso.output_qubits(),
+                CircuitOp::Channel { .. }
+                | CircuitOp::Measure { .. }
+                | CircuitOp::ConditionalSingleQubit { .. } => false,
+            })
     };
     if !is_unitary(reference) || !is_unitary(candidate) {
         return Err(EquivalenceCheckError::UnsupportedOperation);

@@ -34,13 +34,43 @@ jobs:
         run: cargo build --locked --bin quantumforge
 
       - name: Compare optimizer outputs with Qiskit
-        run: python tools/validate_optimizer_qiskit.py --binary target/debug/quantumforge --benchmark-json target/optimizer-benchmark.json
+        run: python tools/validate_optimizer_qiskit.py --binary target/debug/quantumforge --corpus public --repeats 3 --benchmark-json target/optimizer-benchmark.json
 
       - name: Upload optimizer comparison evidence
         uses: actions/upload-artifact@v4
         with:
           name: optimizer-qiskit-comparison
           path: target/optimizer-benchmark.json
+          if-no-files-found: error
+
+  optimizer-pytket:
+    name: optimizer / pytket MQT Bench comparison
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install optional pytket validator
+        run: python -m pip install -r tools/requirements-pytket.txt
+
+      - name: Build optimizer CLI
+        run: cargo build --locked --bin quantumforge
+
+      - name: Compare public circuits with pytket
+        run: python tools/validate_optimizer_pytket.py --binary target/debug/quantumforge --repeats 3 --benchmark-json target/optimizer-pytket-benchmark.json
+
+      - name: Upload pytket comparison evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: optimizer-pytket-comparison
+          path: target/optimizer-pytket-benchmark.json
           if-no-files-found: error
 
   lint-and-test:

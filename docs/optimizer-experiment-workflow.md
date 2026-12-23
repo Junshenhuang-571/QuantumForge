@@ -53,13 +53,35 @@ should include the host CPU, compiler build, and run conditions separately.
 
 ## Move from a model to hardware evidence
 
-QuantumForge currently has no calibration ingestion, general layout search,
-native-basis translation, or hardware execution path. Before comparing
-hardware outcomes, use the same circuit set, topology, native gates, objective,
-and random-seed policy in established transpilers; publish compile time,
-equivalence, two-qubit count, depth, and noise assumptions together. The
+QuantumForge's target API accepts a user-supplied target profile and flat
+gate-class duration/error assumptions. It does not fetch calibrations or
+execute on hardware. `adaptive_optimize_for_target` lowers each verified
+logical candidate through placement, routing, and supported basis lowering,
+then scores the resulting native circuit. Its no-fault probability assumes
+independent identical error rates within each gate class; duration is a serial
+sum rather than a scheduled duration. Exact equivalence is limited to
+supported unitary operations on at most ten qubits, and state preparation
+isometries are not whole-register unitary candidates. For hardware studies,
+use the same circuit set, topology, native gates, objective, and random-seed
+policy in established transpilers; publish compile time, equivalence,
+two-qubit count, depth, and noise assumptions together. The
 [product comparison and roadmap](product-positioning.md) describe the scope and
 the research benchmarks that remain.
+
+## Target-aware adaptive search
+
+The Rust API `quantumforge::target::adaptive_optimize_for_target` accepts a
+`Circuit`, a validated `TargetProfile`, and `TargetAdaptiveConfig`. Configure
+`resource_cost` for native operation/depth weights, `calibration` for one- and
+two-qubit durations and error probabilities, `duration_weight` for the serial
+duration contribution, and `minimum_success_probability` for a hard modeled
+floor. The returned result includes the selected logical circuit, lowered
+program and mapping, original and selected native resource profiles, modeled
+probabilities, serial durations, cost values, and exact-equivalence candidate
+count. Unsupported target operations fail with a target-lowering error instead
+of being counted as if they were native. The current CLI adaptive mode remains
+logical-circuit optimization; target-aware adaptive search is exposed in Rust
+while its reporting contract is being stabilized.
 
 
 ## Published cross-tool benchmark artifact
@@ -73,6 +95,8 @@ The artifact records the source and both output QASM strings with SHA-256
 digests, per-case resource counts, repeated compile-time observations, and a
 `failures` array. A failed case is recorded there instead of being silently
 omitted; in the published run the array is empty because all ten cases passed.
+The checked-in JSON is a snapshot from an earlier package build; use the
+per-commit CI artifact for metrics tied to the current source revision.
 
 Regenerate it with:
 
@@ -89,7 +113,25 @@ parsed with reversed `Rz` order, so the 8-qubit Grover case failed Qiskit's
 equivalence check. The parser now applies `Rz(lambda)` before `Ry(theta)` and
 `Rz(phi)`, matching Qiskit's `U(theta, phi, lambda)` matrix up to a global
 phase. That correction is covered by `tests/qasm_parse_test.rs` and is why the
-artifact reports no failures. The compile-time numbers are wall-clock
-observations on one machine, not a portable performance claim; resource deltas
-show QuantumForge still generates more two-qubit gates and depth than Qiskit on
-this corpus.
+artifact reports no failures. The public-corpus comparison now runs in CI and
+uploads its JSON as a workflow artifact. Timing is machine-specific; resource
+deltas measure compiler output under these exact pass settings and are not a
+portable performance claim.
+
+An independent pytket comparison runs the same public QASM corpus with
+`FullPeepholeOptimise` and no routing. Reproduce it with:
+
+```sh
+python -m pip install -r tools/requirements-pytket.txt
+cargo build --release --bin quantumforge
+python tools/validate_optimizer_pytket.py \
+  --binary target/release/quantumforge --repeats 3 \
+  --benchmark-json docs/artifacts/optimizer-pytket-benchmark.json
+```
+
+The validator records each tool's pass settings and timing boundary, validates
+both outputs against the source unitary, and preserves failed cases in the
+artifact. The Qiskit and pytket runs do not share identical optimization
+algorithms, and the pytket comparison has no topology constraint; interpret
+resource results as reproducible tool-specific observations, not a universal
+compiler ranking. CI uploads the pytket JSON for each run.

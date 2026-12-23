@@ -17,6 +17,22 @@
   `--min-success` constraints. The machine-readable report records the search
   objective, candidate count, costs, modeled probability assumptions, and
   selected circuit provenance.
+- **Target-aware adaptive compilation API.** `adaptive_optimize_for_target`
+  routes and lowers each verified rewrite candidate before scoring native
+  resources, serial gate-class duration, and an independent gate-error proxy.
+  Results include the lowered program, mapping, input/output native profiles,
+  objective values, probabilities, and candidate counts. The estimates are
+  explicitly model-based; calibration ingestion and scheduled duration are not
+  included.
+- **Expanded exact unitary verification.** The exhaustive verifier now checks
+  chiral-phase operations and square unitary isometries, including controlled
+  gates represented as isometry nodes. Rectangular state-preparation
+  isometries remain rejected because they do not define a whole-register
+  unitary.
+- **Public compiler comparison CI.** Qiskit and pytket validators now run the
+  checked-in MQT Bench QASM corpus with repeated timing trials, equivalence
+  checks, resource metrics, and preserved artifacts. Both dependencies remain
+  optional validation-only tools; timing and metrics are not hardware claims.
 
 - **Bounded commute-assisted typed-IR optimization.** The compiler now cancels
   inverse gates separated by up to 64 known disjoint unitary operations while

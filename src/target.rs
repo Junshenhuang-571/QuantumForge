@@ -4,7 +4,11 @@
 //! not identify a vendor, calibrate gates, schedule pulses, or establish that
 //! a generated artifact is executable on physical hardware.
 
-use crate::optimizer::{CouplingMap, RoutingError, try_route_to_hardware};
+use crate::optimizer::{
+    CircuitCostModel, CircuitCostProfile, CouplingMap, EquivalenceCheckError, OptimizeConfig,
+    OptimizeResult, RoutingError, optimize_circuit, try_route_to_hardware,
+    verify_unitary_equivalent,
+};
 use crate::quantum_ir::{IrOperation, IrValidationError, LogicalSchedule, QuantumIr};
 use crate::{CircuitOp, Gate};
 use serde::{Deserialize, Serialize};
@@ -383,6 +387,275 @@ pub struct LoweredProgram {
     direction_corrections: usize,
     one_qubit_decompositions: usize,
     entangler_basis: EntanglerBasis,
+}
+
+/// Gate-class duration and error assumptions for target-aware adaptive search.
+///
+/// Values apply to the native one- and two-qubit operations emitted after
+/// placement, routing, and basis lowering. They can come from a device
+/// calibration snapshot, but this flat model does not represent per-qubit,
+/// per-edge, time-varying, leakage, readout, or correlated errors.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TargetCalibration {
+    /// Duration assigned to each emitted one-qubit operation.
+    pub one_qubit_duration: f64,
+    /// Duration assigned to each emitted native entangler.
+    pub two_qubit_duration: f64,
+    /// Independent error probability assigned to each emitted one-qubit gate.
+    pub one_qubit_error_rate: f64,
+    /// Independent error probability assigned to each emitted entangler.
+    pub two_qubit_error_rate: f64,
+}
+
+impl Default for TargetCalibration {
+    fn default() -> Self {
+        Self {
+            one_qubit_duration: 1.0,
+            two_qubit_duration: 5.0,
+            one_qubit_error_rate: 0.001,
+            two_qubit_error_rate: 0.01,
+        }
+    }
+}
+
+/// Cost and calibration settings for compiling adaptive candidates to a target.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TargetAdaptiveConfig {
+    /// Weights for counts and depth in the emitted native circuit.
+    pub resource_cost: CircuitCostModel,
+    /// Gate-class duration and error assumptions.
+    pub calibration: TargetCalibration,
+    /// Nonnegative multiplier for estimated serial gate duration.
+    pub duration_weight: f64,
+    /// Minimum modeled no-fault probability required for selection.
+    pub minimum_success_probability: f64,
+    /// Amplitude tolerance for exhaustive logical equivalence verification.
+    pub equivalence_tolerance: f64,
+}
+
+impl Default for TargetAdaptiveConfig {
+    fn default() -> Self {
+        Self {
+            resource_cost: CircuitCostModel::default(),
+            calibration: TargetCalibration::default(),
+            duration_weight: 0.0,
+            minimum_success_probability: 0.0,
+            equivalence_tolerance: 1e-10,
+        }
+    }
+}
+
+/// Result of compiling and scoring adaptive candidates against a target profile.
+#[derive(Clone, Debug)]
+pub struct TargetAdaptiveResult {
+    /// Selected logical circuit before target lowering.
+    pub logical_circuit: crate::Circuit,
+    /// Selected circuit after target placement, routing, and basis lowering.
+    pub lowered_program: LoweredProgram,
+    /// Logical resource profile of the original circuit.
+    pub original_logical_profile: CircuitCostProfile,
+    /// Native resource profile of the original circuit after target lowering.
+    pub original_native_profile: CircuitCostProfile,
+    /// Native resource profile of the selected target circuit.
+    pub selected_native_profile: CircuitCostProfile,
+    /// Original candidate objective value.
+    pub original_cost: f64,
+    /// Selected candidate objective value.
+    pub selected_cost: f64,
+    /// Estimated serial duration of the original native circuit.
+    pub original_estimated_duration: f64,
+    /// Estimated serial duration of the selected native circuit.
+    pub selected_estimated_duration: f64,
+    /// Modeled no-fault probability of the original native circuit.
+    pub original_success_probability: f64,
+    /// Modeled no-fault probability of the selected native circuit.
+    pub selected_success_probability: f64,
+    /// Number of distinct candidates that passed exact logical equivalence.
+    pub verified_candidates: usize,
+    /// Rewrite statistics for the selected candidate.
+    pub selected_rewrites: OptimizeResult,
+    /// Whether the selected logical circuit differs from the input.
+    pub applied: bool,
+}
+
+/// Errors from adaptive target compilation and scoring.
+#[derive(Clone, Debug, PartialEq)]
+pub enum TargetAdaptiveError {
+    /// Invalid cost, duration, probability, or tolerance input.
+    InvalidConfig(&'static str),
+    /// A candidate failed the exhaustive logical equivalence check.
+    Equivalence(EquivalenceCheckError),
+    /// Candidate conversion or target lowering failed.
+    Target(TargetError),
+    /// No verified, target-lowered candidate met the configured error floor.
+    NoCandidateMeetsThreshold,
+}
+
+impl fmt::Display for TargetAdaptiveError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidConfig(reason) => {
+                write!(f, "invalid target adaptive configuration: {reason}")
+            }
+            Self::Equivalence(error) => write!(f, "candidate equivalence check failed: {error}"),
+            Self::Target(error) => write!(f, "target candidate could not be compiled: {error}"),
+            Self::NoCandidateMeetsThreshold => write!(
+                f,
+                "no verified target candidate meets the modeled no-fault probability floor"
+            ),
+        }
+    }
+}
+
+impl Error for TargetAdaptiveError {}
+
+/// Search equivalent rewrite candidates after lowering each one to a target.
+///
+/// Candidate scoring uses the emitted native resource profile, the supplied
+/// gate-class durations, and an independent per-gate no-fault model. Thus
+/// routing swaps and native-basis expansion affect both cost and estimated
+/// reliability. Duration is a serial gate-sum estimate, not scheduled wall
+/// time. Equivalence is exhaustive on the logical circuit and supports up to
+/// ten qubits; target-lowerable operations are limited to the typed IR subset.
+pub fn adaptive_optimize_for_target(
+    circuit: &crate::Circuit,
+    target: &TargetProfile,
+    config: &TargetAdaptiveConfig,
+) -> Result<TargetAdaptiveResult, TargetAdaptiveError> {
+    let calibration = config.calibration;
+    if !config.duration_weight.is_finite() || config.duration_weight < 0.0 {
+        return Err(TargetAdaptiveError::InvalidConfig(
+            "duration_weight must be finite and nonnegative",
+        ));
+    }
+    if !config.minimum_success_probability.is_finite()
+        || !(0.0..=1.0).contains(&config.minimum_success_probability)
+    {
+        return Err(TargetAdaptiveError::InvalidConfig(
+            "minimum_success_probability must be in [0, 1]",
+        ));
+    }
+    if !config.equivalence_tolerance.is_finite() || config.equivalence_tolerance <= 0.0 {
+        return Err(TargetAdaptiveError::InvalidConfig(
+            "equivalence_tolerance must be finite and positive",
+        ));
+    }
+    for (name, value) in [
+        ("one_qubit_duration", calibration.one_qubit_duration),
+        ("two_qubit_duration", calibration.two_qubit_duration),
+    ] {
+        if !value.is_finite() || value < 0.0 {
+            return Err(TargetAdaptiveError::InvalidConfig(name));
+        }
+    }
+    for (name, value) in [
+        ("one_qubit_error_rate", calibration.one_qubit_error_rate),
+        ("two_qubit_error_rate", calibration.two_qubit_error_rate),
+    ] {
+        if !value.is_finite() || !(0.0..=1.0).contains(&value) {
+            return Err(TargetAdaptiveError::InvalidConfig(name));
+        }
+    }
+
+    let qubits = circuit.num_qubits();
+    verify_unitary_equivalent(circuit, circuit, qubits, config.equivalence_tolerance)
+        .map_err(TargetAdaptiveError::Equivalence)?;
+    let compile_candidate = |candidate: &crate::Circuit| {
+        let ir = QuantumIr::from_circuit(candidate, qubits, 0)
+            .map_err(|error| TargetAdaptiveError::Target(TargetError::Validation(error)))?;
+        lower_to_target(&ir, target).map_err(TargetAdaptiveError::Target)
+    };
+    let score = |program: &LoweredProgram| -> Result<(CircuitCostProfile, f64, f64, f64), TargetAdaptiveError> {
+        let native = program.ir().to_circuit();
+        let profile = CircuitCostProfile::from_circuit(&native);
+        let duration = (profile.single_qubit_gates + profile.t_gates + profile.tdg_gates) as f64
+            * calibration.one_qubit_duration
+            + (profile.cnot_gates + profile.cz_gates + profile.swap_gates) as f64
+                * calibration.two_qubit_duration;
+        let cost = config.resource_cost.estimate(&profile)
+            .map_err(|_| TargetAdaptiveError::InvalidConfig("resource_cost"))?
+            + config.duration_weight * duration;
+        if !cost.is_finite() || !duration.is_finite() {
+            return Err(TargetAdaptiveError::InvalidConfig("native cost or duration overflowed"));
+        }
+        let one_count = profile.single_qubit_gates + profile.t_gates + profile.tdg_gates;
+        let two_count = profile.cnot_gates + profile.cz_gates + profile.swap_gates;
+        let probability = (1.0 - calibration.one_qubit_error_rate).powf(one_count as f64)
+            * (1.0 - calibration.two_qubit_error_rate).powf(two_count as f64);
+        Ok((profile, duration, cost, probability))
+    };
+
+    let original_logical_profile = CircuitCostProfile::from_circuit(circuit);
+    let original_program = compile_candidate(circuit)?;
+    let (
+        original_native_profile,
+        original_estimated_duration,
+        original_cost,
+        original_success_probability,
+    ) = score(&original_program)?;
+    let original_meets_floor = original_success_probability >= config.minimum_success_probability;
+    let mut selected = original_meets_floor.then(|| circuit.clone());
+    let mut selected_program = original_meets_floor.then_some(original_program);
+    let mut selected_profile = original_meets_floor.then(|| original_native_profile.clone());
+    let mut selected_duration = original_meets_floor.then_some(original_estimated_duration);
+    let mut selected_cost = original_meets_floor.then_some(original_cost);
+    let mut selected_probability = original_meets_floor.then_some(original_success_probability);
+    let mut selected_rewrites = OptimizeResult::default();
+    let mut verified_candidates = 1usize;
+
+    for mask in 0..16 {
+        let rewrite = OptimizeConfig {
+            fuse_rotations: mask & 1 != 0,
+            cancel_inverses: mask & 2 != 0,
+            remove_identity: mask & 4 != 0,
+            commute_gates: mask & 8 != 0,
+        };
+        let mut candidate = circuit.clone();
+        let rewrites = optimize_circuit(&mut candidate, &rewrite);
+        if candidate == *circuit || selected.as_ref().is_some_and(|value| candidate == *value) {
+            continue;
+        }
+        verify_unitary_equivalent(circuit, &candidate, qubits, config.equivalence_tolerance)
+            .map_err(TargetAdaptiveError::Equivalence)?;
+        verified_candidates += 1;
+        let program = compile_candidate(&candidate)?;
+        let (profile, duration, cost, probability) = score(&program)?;
+        if probability < config.minimum_success_probability {
+            continue;
+        }
+        let better = selected_cost.is_none_or(|current| cost < current)
+            || (selected_cost == Some(cost) && probability > selected_probability.unwrap_or(0.0));
+        if better {
+            selected = Some(candidate);
+            selected_program = Some(program);
+            selected_profile = Some(profile);
+            selected_duration = Some(duration);
+            selected_cost = Some(cost);
+            selected_probability = Some(probability);
+            selected_rewrites = rewrites;
+        }
+    }
+    let logical_circuit = selected.ok_or(TargetAdaptiveError::NoCandidateMeetsThreshold)?;
+    let applied = logical_circuit != *circuit;
+    Ok(TargetAdaptiveResult {
+        logical_circuit,
+        lowered_program: selected_program.ok_or(TargetAdaptiveError::NoCandidateMeetsThreshold)?,
+        original_logical_profile,
+        original_native_profile,
+        selected_native_profile: selected_profile
+            .ok_or(TargetAdaptiveError::NoCandidateMeetsThreshold)?,
+        original_cost,
+        selected_cost: selected_cost.ok_or(TargetAdaptiveError::NoCandidateMeetsThreshold)?,
+        original_estimated_duration,
+        selected_estimated_duration: selected_duration
+            .ok_or(TargetAdaptiveError::NoCandidateMeetsThreshold)?,
+        original_success_probability,
+        selected_success_probability: selected_probability
+            .ok_or(TargetAdaptiveError::NoCandidateMeetsThreshold)?,
+        verified_candidates,
+        selected_rewrites,
+        applied,
+    })
 }
 
 impl PartialEq for LoweredProgram {
