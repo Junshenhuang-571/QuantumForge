@@ -25,6 +25,22 @@ from pytket.qasm import circuit_from_qasm_str, circuit_to_qasm_str
 from pytket.utils import compare_unitaries
 
 
+def equivalent(first, second) -> bool:
+    """Compare matrices in each circuit's declared wire order.
+
+    QASM can declare several quantum registers. QuantumForge flattens those
+    registers by declaration order, while pytket's default unitary order is
+    canonical by wire label. Using each parsed circuit's explicit qubit list
+    keeps the wire positions aligned with the source QASM.
+    """
+    if first.n_qubits != second.n_qubits:
+        return False
+    return compare_unitaries(
+        first.get_unitary(qbits=first.qubits),
+        second.get_unitary(qbits=second.qubits),
+    )
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", required=True, type=Path)
@@ -60,7 +76,7 @@ def main() -> int:
                 tket_trials.append((time.perf_counter() - started) * 1000.0)
                 tket_result = candidate
             assert tket_result is not None
-            if not compare_unitaries(source.get_unitary(), tket_result.get_unitary()):
+            if not equivalent(source, tket_result):
                 raise ValueError("pytket optimizer changed the input unitary")
 
             command = [str(binary), "optimize", str(source.n_qubits), "all",
@@ -79,7 +95,7 @@ def main() -> int:
             if completed.returncode:
                 raise RuntimeError(completed.stderr.rstrip() or f"exit {completed.returncode}")
             qf_result = circuit_from_qasm_str(completed.stdout)
-            if not compare_unitaries(source.get_unitary(), qf_result.get_unitary()):
+            if not equivalent(source, qf_result):
                 raise ValueError("QuantumForge output changed the input unitary")
 
             tket_qasm = circuit_to_qasm_str(tket_result)
