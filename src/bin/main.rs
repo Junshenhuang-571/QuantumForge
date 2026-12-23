@@ -12,6 +12,9 @@ use quantumforge::parser::parse_circuit;
 use quantumforge::parser::parse_scalar_expr;
 use quantumforge::quantum::{HilbertSpace, Ket, Observable, Operator};
 use quantumforge::simulation_plan::estimate_dense_memory;
+use quantumforge::target::{
+    TargetAdaptiveConfig, TargetCalibration, TargetProfile, adaptive_optimize_for_target,
+};
 use quantumforge::{
     Circuit, DensityMatrix, Gate, NoiseChannel, ParameterizedCircuit, QmlTrainingConfig,
     RotationAxis, SmallRng, StateVector, VariationalQnn,
@@ -163,11 +166,23 @@ struct DeviceTarget {
     directed_cx_edges: Option<std::collections::HashSet<(usize, usize)>>,
 }
 
+struct TargetAdaptiveCliOptions<'a> {
+    target_path: &'a str,
+    gate_error_rates: Option<[f64; 2]>,
+    minimum_success_probability: f64,
+    calibration: TargetCalibration,
+    duration_weight: f64,
+    input_path: Option<&'a str>,
+    report_path: Option<&'a str>,
+    output_format: &'a str,
+    force_overwrite: bool,
+}
+
 fn run_optimize(args: &[String]) {
     let result = (|| {
         if args.len() < 3 {
             return Err(
-                "usage: quantumforge optimize QUBITS all|conservative|adaptive [--gate-error ONE_QUBIT_RATE TWO_QUBIT_RATE] [--min-success PROBABILITY] [--line | --topology FILE] [--verify [--compare]] [--thermal T1 T2 BETA_DELTA ONE_QUBIT_TIME TWO_QUBIT_TIME] [--input FILE] [--format json|qasm] [--report FILE] [--force] [Circuit[...]]"
+                "usage: quantumforge optimize QUBITS all|conservative|adaptive [--gate-error ONE_QUBIT_RATE TWO_QUBIT_RATE] [--min-success PROBABILITY] [--gate-duration ONE_QUBIT TWO_QUBIT] [--duration-weight WEIGHT] [--target-profile FILE | --line | --topology FILE] [--verify [--compare]] [--thermal T1 T2 BETA_DELTA ONE_QUBIT_TIME TWO_QUBIT_TIME] [--input FILE] [--format json|qasm] [--report FILE] [--force] [Circuit[...]]"
                     .to_owned(),
             );
         }
@@ -188,11 +203,15 @@ fn run_optimize(args: &[String]) {
         let mut use_line_topology = false;
         let mut verify = false;
         let mut topology_path = None;
+        let mut target_profile_path = None;
         let mut input_path = None;
         let mut report_path = None;
         let mut thermal_parameters = None;
         let mut gate_error_rates = None;
         let mut minimum_success_probability = 0.0;
+        let mut gate_durations = TargetCalibration::default();
+        let mut duration_weight = 0.0;
+        let mut target_duration_options = false;
         let mut compare_modes = false;
         let mut force_overwrite = false;
         let mut output_format = "json";
@@ -209,6 +228,14 @@ fn run_optimize(args: &[String]) {
                     topology_path = Some(
                         args.get(index)
                             .ok_or_else(|| "--topology requires a JSON file path".to_owned())?
+                            .as_str(),
+                    );
+                }
+                "--target-profile" => {
+                    index += 1;
+                    target_profile_path = Some(
+                        args.get(index)
+                            .ok_or_else(|| "--target-profile requires a JSON file path".to_owned())?
                             .as_str(),
                     );
                 }
@@ -259,6 +286,36 @@ fn run_optimize(args: &[String]) {
                             })?;
                     }
                     gate_error_rates = Some(rates);
+                }
+                "--gate-duration" => {
+                    target_duration_options = true;
+                    let mut durations = [0.0; 2];
+                    for (offset, duration) in durations.iter_mut().enumerate() {
+                        index += 1;
+                        *duration = args
+                            .get(index)
+                            .ok_or_else(|| {
+                                "--gate-duration requires ONE_QUBIT_DURATION TWO_QUBIT_DURATION"
+                                    .to_owned()
+                            })?
+                            .parse::<f64>()
+                            .map_err(|_| {
+                                format!("--gate-duration value {} must be a number", offset + 1)
+                            })?;
+                    }
+                    gate_durations.one_qubit_duration = durations[0];
+                    gate_durations.two_qubit_duration = durations[1];
+                }
+                "--duration-weight" => {
+                    target_duration_options = true;
+                    index += 1;
+                    duration_weight = args
+                        .get(index)
+                        .ok_or_else(|| {
+                            "--duration-weight requires a nonnegative number".to_owned()
+                        })?
+                        .parse::<f64>()
+                        .map_err(|_| "--duration-weight must be a number".to_owned())?;
                 }
                 "--min-success" => {
                     index += 1;
@@ -365,6 +422,39 @@ fn run_optimize(args: &[String]) {
         }
         if use_line_topology && topology_path.is_some() {
             return Err("choose either --line or --topology, not both".to_owned());
+        }
+        if let Some(target_profile_path) = target_profile_path {
+            if !adaptive_mode {
+                return Err("--target-profile requires adaptive mode".to_owned());
+            }
+            if use_line_topology || topology_path.is_some() {
+                return Err(
+                    "--target-profile cannot be combined with --line or --topology".to_owned(),
+                );
+            }
+            if thermal_parameters.is_some() {
+                return Err("--thermal is not available with --target-profile; use target gate duration/error assumptions".to_owned());
+            }
+            return run_target_adaptive(
+                &original,
+                qubits,
+                TargetAdaptiveCliOptions {
+                    target_path: target_profile_path,
+                    gate_error_rates,
+                    minimum_success_probability,
+                    calibration: gate_durations,
+                    duration_weight,
+                    input_path,
+                    report_path,
+                    output_format,
+                    force_overwrite,
+                },
+            );
+        }
+        if target_duration_options {
+            return Err(
+                "--gate-duration and --duration-weight require --target-profile".to_owned(),
+            );
         }
         let coupling_map = if use_line_topology {
             Some((
@@ -787,6 +877,164 @@ fn run_optimize(args: &[String]) {
         eprintln!("optimization error: {error}");
         std::process::exit(2);
     }
+}
+
+fn run_target_adaptive(
+    original: &Circuit,
+    logical_qubits: usize,
+    options: TargetAdaptiveCliOptions<'_>,
+) -> Result<(), String> {
+    let TargetAdaptiveCliOptions {
+        target_path,
+        gate_error_rates,
+        minimum_success_probability,
+        mut calibration,
+        duration_weight,
+        input_path,
+        report_path,
+        output_format,
+        force_overwrite,
+    } = options;
+    let profile_source = std::fs::read_to_string(target_path)
+        .map_err(|error| format!("could not read target profile {target_path}: {error}"))?;
+    let target = TargetProfile::from_json(&profile_source)
+        .map_err(|error| format!("invalid target profile {target_path}: {error}"))?;
+    if let Some([one, two]) = gate_error_rates {
+        calibration.one_qubit_error_rate = one;
+        calibration.two_qubit_error_rate = two;
+    } else {
+        calibration.one_qubit_error_rate = 0.0;
+        calibration.two_qubit_error_rate = 0.0;
+    }
+    let adaptive = adaptive_optimize_for_target(
+        original,
+        &target,
+        &TargetAdaptiveConfig {
+            calibration,
+            duration_weight,
+            minimum_success_probability,
+            equivalence_tolerance: 1e-9,
+            ..TargetAdaptiveConfig::default()
+        },
+    )
+    .map_err(|error| format!("target adaptive optimization failed: {error}"))?;
+    let physical_qubits = adaptive.lowered_program.ir().num_qubits();
+    let lowered_json: serde_json::Value = serde_json::from_str(
+        &adaptive
+            .lowered_program
+            .to_json()
+            .map_err(|error| format!("could not serialize lowered target circuit: {error}"))?,
+    )
+    .map_err(|error| format!("could not prepare lowered target circuit JSON: {error}"))?;
+
+    if let Some(path) = report_path {
+        for protected_source in [input_path.filter(|input| *input != "-"), Some(target_path)]
+            .into_iter()
+            .flatten()
+        {
+            if std::path::Path::new(path).exists()
+                && std::fs::canonicalize(path).ok() == std::fs::canonicalize(protected_source).ok()
+            {
+                return Err(format!(
+                    "report path resolves to input or target profile {protected_source}; choose a different report path"
+                ));
+            }
+        }
+        let report = serde_json::json!({
+            "schema_version": 4,
+            "tool": "quantumforge",
+            "tool_version": env!("CARGO_PKG_VERSION"),
+            "optimization_mode": "adaptive_target",
+            "target_profile": serde_json::from_str::<serde_json::Value>(
+                &target.to_json().map_err(|error| format!("could not serialize target profile: {error}"))?
+            ).map_err(|error| format!("could not prepare target profile JSON: {error}"))?,
+            "calibration_assumptions": {
+                "one_qubit_duration": calibration.one_qubit_duration,
+                "two_qubit_duration": calibration.two_qubit_duration,
+                "one_qubit_error_rate": calibration.one_qubit_error_rate,
+                "two_qubit_error_rate": calibration.two_qubit_error_rate,
+                "duration_weight": duration_weight,
+                "minimum_success_probability": minimum_success_probability,
+                "model_scope": "independent identical per-gate error rates; serial duration sum; excludes readout, leakage, correlated errors, scheduling, and calibration uncertainty",
+            },
+            "candidate_search": {
+                "verified_candidates": adaptive.verified_candidates,
+                "applied": adaptive.applied,
+                "selected_rewrites": {
+                    "inverse_pairs_cancelled": adaptive.selected_rewrites.cancellations,
+                    "rotations_fused": adaptive.selected_rewrites.fusions,
+                    "identities_removed": adaptive.selected_rewrites.identities_removed,
+                },
+            },
+            "objective": {
+                "kind": "weighted_native_resource_cost_plus_serial_duration",
+                "original_cost": adaptive.original_cost,
+                "selected_cost": adaptive.selected_cost,
+                "original_serial_duration": adaptive.original_estimated_duration,
+                "selected_serial_duration": adaptive.selected_estimated_duration,
+            },
+            "modeled_no_fault_probability": {
+                "original": adaptive.original_success_probability,
+                "selected": adaptive.selected_success_probability,
+            },
+            "native_resources": {
+                "original": target_resource_summary(&adaptive.original_native_profile),
+                "selected": target_resource_summary(&adaptive.selected_native_profile),
+            },
+            "artifacts": {
+                "canonical_input_circuit": canonical_circuit(original, logical_qubits)?,
+                "selected_logical_circuit": canonical_circuit(&adaptive.logical_circuit, logical_qubits)?,
+                "lowered_program": lowered_json,
+            },
+            "equivalence": {
+                "status": "all scored candidates passed exhaustive logical unitary equivalence",
+                "maximum_qubits": 10,
+                "tolerance": 1e-9,
+            },
+            "output_format": output_format,
+        });
+        let report_json = serde_json::to_vec_pretty(&report)
+            .map_err(|error| format!("could not prepare target optimization report: {error}"))?;
+        ensure_writable_target(path, force_overwrite)?;
+        std::fs::write(path, report_json)
+            .map_err(|error| format!("could not write report to {path}: {error}"))?;
+    }
+
+    eprintln!(
+        "Target adaptive optimization: native cost {:.4} -> {:.4}; modeled no-fault probability {:.6} -> {:.6}",
+        adaptive.original_cost,
+        adaptive.selected_cost,
+        adaptive.original_success_probability,
+        adaptive.selected_success_probability,
+    );
+    match output_format {
+        "json" => serde_json::to_writer_pretty(std::io::stdout().lock(), &lowered_json)
+            .map_err(|error| format!("could not write lowered program JSON: {error}"))?,
+        "qasm" => {
+            let native = adaptive.lowered_program.ir().to_circuit();
+            let qasm = quantumforge::qasm_export::export_qasm_with_qubits(&native, physical_qubits)
+                .map_err(str::to_owned)?;
+            println!("{qasm}");
+            return Ok(());
+        }
+        _ => unreachable!(),
+    }
+    println!();
+    Ok(())
+}
+
+fn target_resource_summary(profile: &CircuitCostProfile) -> serde_json::Value {
+    serde_json::json!({
+        "single_qubit_gates": profile.single_qubit_gates,
+        "t_gates": profile.t_gates,
+        "tdg_gates": profile.tdg_gates,
+        "cnot_gates": profile.cnot_gates,
+        "cz_gates": profile.cz_gates,
+        "swap_gates": profile.swap_gates,
+        "two_qubit_gates": profile.cnot_gates + profile.cz_gates + profile.swap_gates,
+        "depth": profile.depth,
+        "qubits": profile.qubits,
+    })
 }
 
 fn run_shots(args: &[String]) {
@@ -1827,7 +2075,7 @@ fn print_help() {
         "       quantumforge compile --input FILE|- [--output FILE|-] [--target PROFILE.json] [--schedule] [--no-optimize] [--force]"
     );
     println!(
-        "       quantumforge optimize QUBITS all|conservative|adaptive [--gate-error ONE_QUBIT_RATE TWO_QUBIT_RATE] [--min-success PROBABILITY] [--line | --topology FILE] [--verify [--compare]] [--thermal T1 T2 BETA_DELTA ONE_QUBIT_TIME TWO_QUBIT_TIME] [--input FILE] [--format json|qasm] [--report FILE] [--force] [Circuit[...]]"
+        "       quantumforge optimize QUBITS all|conservative|adaptive [--gate-error ONE_QUBIT_RATE TWO_QUBIT_RATE] [--min-success PROBABILITY] [--gate-duration ONE_QUBIT TWO_QUBIT] [--duration-weight WEIGHT] [--target-profile FILE | --line | --topology FILE] [--verify [--compare]] [--thermal T1 T2 BETA_DELTA ONE_QUBIT_TIME TWO_QUBIT_TIME] [--input FILE] [--format json|qasm] [--report FILE] [--force] [Circuit[...]]"
     );
     #[cfg(feature = "llvm")]
     println!("       quantumforge llvm-ir EXPR");

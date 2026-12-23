@@ -46,8 +46,9 @@ same target.
   uses the parameters in the report; it does not include readout noise,
   correlated noise, or parameter uncertainty.
 
-The report uses schema version 3. Consumers should check `schema_version` and
-tolerate new fields before using reports in a long-lived pipeline. The report
+Logical optimization reports use schema version 3; target-adaptive reports use
+schema version 4. Consumers should check `schema_version` and tolerate new
+fields before using reports in a long-lived pipeline. The report
 also records the operating system and architecture; performance comparisons
 should include the host CPU, compiler build, and run conditions separately.
 
@@ -79,9 +80,11 @@ floor. The returned result includes the selected logical circuit, lowered
 program and mapping, original and selected native resource profiles, modeled
 probabilities, serial durations, cost values, and exact-equivalence candidate
 count. Unsupported target operations fail with a target-lowering error instead
-of being counted as if they were native. The current CLI adaptive mode remains
-logical-circuit optimization; target-aware adaptive search is exposed in Rust
-while its reporting contract is being stabilized.
+of being counted as if they were native. The CLI exposes this path as
+`optimize QUBITS adaptive --target-profile PROFILE.json`, with optional
+`--gate-duration`, `--duration-weight`, `--gate-error`, and `--min-success`.
+Its JSON stdout is a `LoweredProgram` artifact; its report retains the logical
+candidate and target mapping when QASM is selected as stdout output.
 
 
 ## Published cross-tool benchmark artifact

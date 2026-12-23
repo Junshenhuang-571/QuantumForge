@@ -44,9 +44,11 @@ modes and cannot be combined with `adaptive`.
 All candidate circuits are checked against the input with exhaustive
 computational-basis simulation, allowing one global phase and using the
 configured amplitude tolerance. The current equivalence checker supports up to
-10 qubits and only one-qubit gates, CNOT, CZ, and SWAP. Measurements, classical
-feed-forward, channels, isometry nodes, and other unsupported operations return
-an error; they are not optimized partially.
+10 qubits and supports ordinary gates, chiral-phase operations, and square
+unitary isometries (including quantum-controlled gates represented as
+isometries). Measurements, classical feed-forward, channels, rectangular
+state-preparation isometries, and other unsupported operations return an
+error; they are not optimized partially.
 
 The logical cost uses `CircuitCostModel`. Its weights let an application value
 two-qubit gates, T gates, depth, or qubit footprint differently. These are
@@ -62,9 +64,31 @@ routing, or device calibration, and must not be presented as a hardware
 performance guarantee. The error floor is a candidate filter; exact unitary
 equivalence remains a separate check.
 
+## Target-aware CLI mode
+
+The same verified search can score candidates after target lowering:
+
+```sh
+quantumforge optimize 3 adaptive \
+  --target-profile device.json \
+  --gate-duration 0.02 0.2 --duration-weight 1 \
+  --gate-error 0.001 0.01 --min-success 0.95 \
+  --input circuit.qasm --report target-run.json --format qasm > native.qasm
+```
+
+`device.json` uses the `TargetProfile` schema accepted by `quantumforge compile
+--target`. The report includes the target, flat one-/two-qubit assumptions,
+native before/after resource profiles, estimated serial durations and no-fault
+probabilities, candidate count, and lowered program with mapping. JSON stdout
+is a `LoweredProgram` artifact; QASM stdout is the lowered native circuit, and
+the report retains mapping metadata. Without `--gate-error`, the CLI uses zero
+gate error. With it, the estimate assumes identical independent error within
+each arity class. The duration is a serial gate sum and excludes scheduling,
+readout, leakage, correlated error, and calibration uncertainty. Treat these
+values as objective inputs and estimates, not hardware guarantees.
+
 This compiler search is distinct from `chemistry::adapt_vqe`, which grows a
-variational ansatz from a chemistry operator pool. A future hardware execution
-engine can build on this API by adding calibrated target profiles, topology
-routing and native-gate costs, noisy density-matrix or trajectory evaluation,
-and measured objective uncertainty. Those capabilities are not implied by this
-first adaptive search.
+variational ansatz from a chemistry operator pool. Target-aware search is
+limited to the operations supported by the typed-IR lowering path. Per-qubit
+and per-edge calibration ingestion, schedule-aware duration, hardware
+execution, and noisy objective measurements remain later compiler work.

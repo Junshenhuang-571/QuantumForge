@@ -24,6 +24,11 @@
   objective values, probabilities, and candidate counts. The estimates are
   explicitly model-based; calibration ingestion and scheduled duration are not
   included.
+- **Target-aware adaptive CLI.** `optimize QUBITS adaptive --target-profile`
+  exposes native-circuit scoring to command-line workflows. Optional duration
+  and error assumptions feed the objective/floor, JSON output is a lowered
+  program artifact, QASM output is the native circuit, and the report retains
+  target mapping and both logical/native resource evidence.
 - **Expanded exact unitary verification.** The exhaustive verifier now checks
   chiral-phase operations and square unitary isometries, including controlled
   gates represented as isometry nodes. Rectangular state-preparation

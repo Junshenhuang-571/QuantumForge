@@ -46,7 +46,7 @@ These references suggest that the key product boundary is a target-aware, inspec
 1. A public serializable target profile now accepts topology, native entangler and supported single-qubit operations. `adaptive_optimize_for_target` evaluates native costs after lowering and accepts gate-class duration/error assumptions. Expand calibration to per-qubit/per-edge operation data and version/identify calibration snapshots.
 2. Separate layout, routing, basis translation, and post-routing optimization into named passes. Preserve an explicit logical-to-physical mapping and include it in reports.
 3. Extend basis translation beyond the current direction correction. The optimizer can repair reversed CNOTs with Hadamard conjugation when H is explicitly native, but other non-native gates still fail validation instead of being decomposed.
-4. The target-aware Rust API accepts weighted native resource cost and serial-duration weighting. Add lexicographic objectives, scheduled duration, and CLI/report integration with explicit units.
+4. The target-aware API and CLI accept weighted native resource cost and serial-duration weighting, with assumptions recorded in the report. Add lexicographic objectives, scheduled duration, and calibration provenance.
 
 ### P2 — Support professional interchange and integration
 

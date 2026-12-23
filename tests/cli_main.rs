@@ -38,6 +38,10 @@ fn help_lists_the_subcommands() {
         stdout.contains("Measure"),
         "help should document the mapping"
     );
+    assert!(
+        stdout.contains("--target-profile"),
+        "help should expose target-aware adaptive compilation"
+    );
 }
 
 #[test]
@@ -302,6 +306,63 @@ fn optimize_report_contains_reproducible_artifact_digests() {
     assert!(report["runtime_environment"]["architecture"].is_string());
     assert!(report["candidate_comparison"]["selected"]["artifact_digest"].is_string());
     assert!(report["candidate_comparison"]["alternate"]["artifact_digest"].is_string());
+}
+
+#[test]
+fn adaptive_optimize_accepts_target_profile_and_reports_native_result() {
+    let target_path = temp_path("adaptive-target.json");
+    let report_path = temp_path("adaptive-target-report.json");
+    std::fs::write(
+        &target_path,
+        r#"{"num_qubits":3,"edges":[[0,1],[1,2]],"native_entangler":"cx"}"#,
+    )
+    .unwrap();
+
+    let output = Command::new(binary())
+        .args([
+            "optimize",
+            "3",
+            "adaptive",
+            "--target-profile",
+            target_path.to_str().unwrap(),
+            "--gate-error",
+            "0.001",
+            "0.01",
+            "--gate-duration",
+            "0.02",
+            "0.2",
+            "--duration-weight",
+            "1",
+            "--min-success",
+            "0.99",
+            "--report",
+            report_path.to_str().unwrap(),
+            "Circuit[CNOT[0,2],CNOT[0,2]]",
+        ])
+        .output()
+        .expect("runs target-aware adaptive optimizer");
+    let _ = std::fs::remove_file(&target_path);
+
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let lowered: serde_json::Value =
+        serde_json::from_slice(&output.stdout).expect("emits lowered program JSON");
+    assert_eq!(lowered["schema_version"], 1);
+    let report: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&report_path).unwrap()).unwrap();
+    let _ = std::fs::remove_file(&report_path);
+    assert_eq!(report["schema_version"], 4);
+    assert_eq!(report["optimization_mode"], "adaptive_target");
+    assert_eq!(report["calibration_assumptions"]["duration_weight"], 1.0);
+    assert_eq!(report["native_resources"]["selected"]["two_qubit_gates"], 0);
+    assert_eq!(
+        report["equivalence"]["status"],
+        "all scored candidates passed exhaustive logical unitary equivalence"
+    );
+    assert!(report["artifacts"]["lowered_program"].is_object());
 }
 
 #[test]
