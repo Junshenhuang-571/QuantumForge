@@ -426,6 +426,86 @@ fn optimize_rejects_invalid_mode_and_zero_qubits() {
 }
 
 #[test]
+fn adaptive_optimizer_cli_emits_circuit_and_auditable_report() {
+    let report_path = temp_path("adaptive-report.json");
+    let output = Command::new(binary())
+        .args([
+            "optimize",
+            "2",
+            "adaptive",
+            "--gate-error",
+            "0.001",
+            "0.01",
+            "--min-success",
+            "0.95",
+            "--report",
+            report_path.to_str().unwrap(),
+            "Circuit[H[0],H[0],CNOT[0,1]]",
+        ])
+        .output()
+        .expect("runs adaptive optimizer CLI");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let circuit: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(circuit["operations"].as_array().unwrap().len(), 1);
+    assert!(String::from_utf8_lossy(&output.stderr).contains("Adaptive search:"));
+
+    let report: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&report_path).expect("report exists")).unwrap();
+    let _ = std::fs::remove_file(report_path);
+    assert_eq!(report["optimization_mode"], "adaptive");
+    assert_eq!(
+        report["passes"]["strategy"],
+        "enumerate_verified_rewrite_combinations"
+    );
+    assert_eq!(
+        report["adaptive_search"]["objective"],
+        "default_structural_cost_model"
+    );
+    assert!(
+        report["adaptive_search"]["verified_candidates"]
+            .as_u64()
+            .unwrap()
+            >= 2
+    );
+    assert_eq!(
+        report["adaptive_search"]["error_model"]["kind"],
+        "independent_per_gate_error_assumption"
+    );
+}
+
+#[test]
+fn adaptive_optimizer_cli_rejects_measurement_and_bad_threshold_options() {
+    let (_, stderr, code) = run(&[
+        "optimize",
+        "1",
+        "adaptive",
+        "--gate-error",
+        "0.01",
+        "0.02",
+        "--min-success",
+        "0.99",
+        "Circuit[H[0], Measure[0,0]]",
+    ]);
+    assert_eq!(code, 2);
+    assert!(stderr.contains("adaptive optimization failed"), "{stderr}");
+
+    let (_, stderr, code) = run(&[
+        "optimize",
+        "1",
+        "adaptive",
+        "--min-success",
+        "0.99",
+        "Circuit[H[0]]",
+    ]);
+    assert_eq!(code, 2);
+    assert!(stderr.contains("requires --gate-error"), "{stderr}");
+}
+
+#[test]
 fn optimize_rejects_conflicting_inputs_and_topologies() {
     let input = temp_path("input.qasm");
     std::fs::write(&input, "OPENQASM 2.0;\nqreg q[2];\nh q[0];\n").unwrap();

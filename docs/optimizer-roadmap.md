@@ -4,12 +4,13 @@ This note compares QuantumForge's current circuit-optimization workflow with the
 
 ## Current workflow
 
-The `quantumforge optimize` command accepts a QuantumForge circuit expression or an OpenQASM 2 circuit, runs the existing conservative or full rewrite passes, optionally routes to a line or custom target, and writes JSON or OpenQASM 2. It reports gate and depth changes and routing SWAP overhead. Optional `--thermal` analysis simulates the optimized circuit with a declared gate-noise model and includes observable/resource comparisons in the JSON report. The library also exposes weighted logical cost estimates and checked routing for an explicitly supplied coupling map.
+The `quantumforge optimize` command accepts a QuantumForge circuit expression or an OpenQASM 2 circuit, runs conservative or full rewrite passes, or searches verified rewrite combinations with `adaptive`. It optionally routes to a line or custom target and writes JSON or OpenQASM 2. Adaptive mode supports a logical structural objective and optional independent gate-error floor; reports identify those assumptions. Optional `--thermal` analysis simulates the optimized circuit with a declared gate-noise model and includes observable/resource comparisons in the JSON report. The library also exposes weighted logical cost estimates and checked routing for an explicitly supplied coupling map.
 
 | Workflow capability | Current state |
 | --- | --- |
 | Batch circuit input and output | QuantumForge expression / OpenQASM 2 input; JSON / OpenQASM 2 output |
 | Local logical rewrites | Identity removal, inverse cancellation, rotation fusion, and bounded commute-assisted cancellation across up to 64 known disjoint unitary operations |
+| Adaptive rewrite search | CLI and Rust APIs enumerate 16 rewrite configurations, exactly verify supported candidates, and select by structural cost with an optional independent gate-error proxy floor |
 | Basic connectivity routing | Checked shortest-path routing; CLI supports a line or user-supplied undirected JSON coupling map |
 | Resource summary | Gate count, two-qubit count, logical depth, rewrite counts, and routing SWAP overhead |
 | Explicit weighted logical cost | Library-level cost profile and cost model |

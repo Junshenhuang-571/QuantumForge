@@ -28,6 +28,19 @@ assert!(report.selected_cost <= report.original_cost);
 
 ## What the result means
 
+The same search is available in the batch CLI:
+
+```sh
+quantumforge optimize 2 adaptive \
+  --gate-error 0.001 0.01 --min-success 0.95 \
+  --report adaptive.json 'Circuit[H[0], H[0], CNOT[0,1]]' > optimized.json
+```
+
+The `adaptive_search` report field records the candidate count, selected
+structural cost, modeled probabilities when enabled, and the gate-error
+assumptions. `--compare` is for comparing the fixed `all` and `conservative`
+modes and cannot be combined with `adaptive`.
+
 All candidate circuits are checked against the input with exhaustive
 computational-basis simulation, allowing one global phase and using the
 configured amplitude tolerance. The current equivalence checker supports up to

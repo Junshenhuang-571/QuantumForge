@@ -12,6 +12,11 @@
   exhaustive verifier is limited to 10-qubit unitary circuits using supported
   one-qubit, CNOT, CZ, and SWAP operations; its probability estimate is an
   assumption-based proxy, not device fidelity.
+- **Adaptive optimizer CLI.** `quantumforge optimize QUBITS adaptive` exposes
+  the verified search to command-line users, with optional `--gate-error` and
+  `--min-success` constraints. The machine-readable report records the search
+  objective, candidate count, costs, modeled probability assumptions, and
+  selected circuit provenance.
 
 - **Bounded commute-assisted typed-IR optimization.** The compiler now cancels
   inverse gates separated by up to 64 known disjoint unitary operations while

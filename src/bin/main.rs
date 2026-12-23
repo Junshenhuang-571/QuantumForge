@@ -4,7 +4,8 @@ use quantumforge::analytic::{
 };
 use quantumforge::noise_model::ThermalGateNoiseModel;
 use quantumforge::optimizer::{
-    CircuitCostProfile, CouplingMap, OptimizeConfig, optimize_circuit, try_route_to_hardware,
+    AdaptiveErrorModel, AdaptiveOptimizeConfig, CircuitCostProfile, CouplingMap, OptimizeConfig,
+    OptimizeResult, adaptive_optimize_circuit, optimize_circuit, try_route_to_hardware,
     verify_unitary_equivalent,
 };
 use quantumforge::parser::parse_circuit;
@@ -166,7 +167,7 @@ fn run_optimize(args: &[String]) {
     let result = (|| {
         if args.len() < 3 {
             return Err(
-                "usage: quantumforge optimize QUBITS all|conservative [--line | --topology FILE] [--verify [--compare]] [--thermal T1 T2 BETA_DELTA ONE_QUBIT_TIME TWO_QUBIT_TIME] [--input FILE] [--format json|qasm] [--report FILE] [--force] [Circuit[...]]"
+                "usage: quantumforge optimize QUBITS all|conservative|adaptive [--gate-error ONE_QUBIT_RATE TWO_QUBIT_RATE] [--min-success PROBABILITY] [--line | --topology FILE] [--verify [--compare]] [--thermal T1 T2 BETA_DELTA ONE_QUBIT_TIME TWO_QUBIT_TIME] [--input FILE] [--format json|qasm] [--report FILE] [--force] [Circuit[...]]"
                     .to_owned(),
             );
         }
@@ -180,14 +181,18 @@ fn run_optimize(args: &[String]) {
         let config = match mode {
             "all" => OptimizeConfig::all(),
             "conservative" => OptimizeConfig::conservative(),
-            _ => return Err("mode must be 'all' or 'conservative'".to_owned()),
+            "adaptive" => OptimizeConfig::all(),
+            _ => return Err("mode must be 'all', 'conservative', or 'adaptive'".to_owned()),
         };
+        let adaptive_mode = mode == "adaptive";
         let mut use_line_topology = false;
         let mut verify = false;
         let mut topology_path = None;
         let mut input_path = None;
         let mut report_path = None;
         let mut thermal_parameters = None;
+        let mut gate_error_rates = None;
+        let mut minimum_success_probability = 0.0;
         let mut compare_modes = false;
         let mut force_overwrite = false;
         let mut output_format = "json";
@@ -239,6 +244,30 @@ fn run_optimize(args: &[String]) {
                     }
                     thermal_parameters = Some(parameters);
                 }
+                "--gate-error" => {
+                    let mut rates = [0.0; 2];
+                    for (offset, rate) in rates.iter_mut().enumerate() {
+                        index += 1;
+                        *rate = args
+                            .get(index)
+                            .ok_or_else(|| {
+                                "--gate-error requires ONE_QUBIT_RATE TWO_QUBIT_RATE".to_owned()
+                            })?
+                            .parse::<f64>()
+                            .map_err(|_| {
+                                format!("--gate-error rate {} must be a number", offset + 1)
+                            })?;
+                    }
+                    gate_error_rates = Some(rates);
+                }
+                "--min-success" => {
+                    index += 1;
+                    minimum_success_probability = args
+                        .get(index)
+                        .ok_or_else(|| "--min-success requires a probability in [0, 1]".to_owned())?
+                        .parse::<f64>()
+                        .map_err(|_| "--min-success must be a number in [0, 1]".to_owned())?;
+                }
                 "--format" => {
                     index += 1;
                     output_format = args
@@ -283,6 +312,20 @@ fn run_optimize(args: &[String]) {
         }
         if compare_modes && !verify {
             return Err("--compare requires --verify so both optimizer candidates are checked for equivalence".to_owned());
+        }
+        if adaptive_mode && compare_modes {
+            return Err("--compare is for all/conservative comparison; adaptive mode already searches rewrite combinations".to_owned());
+        }
+        if !adaptive_mode && (gate_error_rates.is_some() || minimum_success_probability > 0.0) {
+            return Err("--gate-error and --min-success require adaptive mode".to_owned());
+        }
+        if minimum_success_probability > 0.0 && gate_error_rates.is_none() {
+            return Err("--min-success requires --gate-error".to_owned());
+        }
+        if !minimum_success_probability.is_finite()
+            || !(0.0..=1.0).contains(&minimum_success_probability)
+        {
+            return Err("--min-success must be a finite probability in [0, 1]".to_owned());
         }
 
         let original = if circuit_source.contains("OPENQASM") {
@@ -338,8 +381,26 @@ fn run_optimize(args: &[String]) {
             None
         };
         let original_profile = CircuitCostProfile::from_circuit(&original);
-        let mut optimized = original.clone();
-        let result = optimize_circuit(&mut optimized, &config);
+        let mut adaptive_report = None;
+        let (mut optimized, result) = if adaptive_mode {
+            let adaptive_config = AdaptiveOptimizeConfig {
+                cost_model: Default::default(),
+                error_model: gate_error_rates.map(|[one, two]| AdaptiveErrorModel {
+                    one_qubit_error_rate: one,
+                    two_qubit_error_rate: two,
+                }),
+                minimum_success_probability,
+                equivalence_tolerance: 1e-9,
+            };
+            let (candidate, report) = adaptive_optimize_circuit(&original, &adaptive_config)
+                .map_err(|error| format!("adaptive optimization failed: {error}"))?;
+            adaptive_report = Some(report);
+            (candidate, OptimizeResult::default())
+        } else {
+            let mut candidate = original.clone();
+            let rewrites = optimize_circuit(&mut candidate, &config);
+            (candidate, rewrites)
+        };
         let routing_swaps = if let Some((_, target)) = &coupling_map {
             Some(
                 try_route_to_hardware(&mut optimized, &target.coupling)
@@ -543,11 +604,33 @@ fn run_optimize(args: &[String]) {
                 "input_format": if circuit_source.contains("OPENQASM") { "openqasm2" } else { "quantumforge_expression" },
                 "declared_qubits": qubits,
                 "optimization_mode": mode,
-                "passes": {
-                    "remove_identity": config.remove_identity,
-                    "cancel_inverses": config.cancel_inverses,
-                    "fuse_rotations": config.fuse_rotations,
-                    "commute_gates": config.commute_gates,
+                "adaptive_search": adaptive_report.as_ref().map(|adaptive| serde_json::json!({
+                    "objective": "default_structural_cost_model",
+                    "verified_candidates": adaptive.verified_candidates,
+                    "applied": adaptive.applied,
+                    "original_cost": adaptive.original_cost,
+                    "selected_cost": adaptive.selected_cost,
+                    "original_modeled_no_fault_probability": adaptive.original_success_probability,
+                    "selected_modeled_no_fault_probability": adaptive.selected_success_probability,
+                    "error_model": gate_error_rates.map(|[one, two]| serde_json::json!({
+                        "kind": "independent_per_gate_error_assumption",
+                        "one_qubit_error_rate": one,
+                        "two_qubit_error_rate": two,
+                        "minimum_success_probability": minimum_success_probability,
+                    })),
+                })),
+                "passes": if adaptive_mode {
+                    serde_json::json!({
+                        "strategy": "enumerate_verified_rewrite_combinations",
+                        "rewrite_toggles": ["remove_identity", "cancel_inverses", "fuse_rotations", "commute_gates"],
+                    })
+                } else {
+                    serde_json::json!({
+                        "remove_identity": config.remove_identity,
+                        "cancel_inverses": config.cancel_inverses,
+                        "fuse_rotations": config.fuse_rotations,
+                        "commute_gates": config.commute_gates,
+                    })
                 },
                 "target": match &coupling_map {
                     Some(("linear", _)) => serde_json::json!({ "kind": "linear", "qubits": qubits }),
@@ -613,10 +696,22 @@ fn run_optimize(args: &[String]) {
             original_profile.depth,
             optimized_profile.depth,
         );
-        eprintln!(
-            "Rewrites: {} inverse pairs cancelled, {} rotations fused, {} identities removed",
-            result.cancellations, result.fusions, result.identities_removed
-        );
+        if let Some(adaptive) = &adaptive_report {
+            eprintln!(
+                "Adaptive search: {} candidates equivalence-verified; structural cost {:.3} -> {:.3}",
+                adaptive.verified_candidates, adaptive.original_cost, adaptive.selected_cost
+            );
+            if let Some(probability) = adaptive.selected_success_probability {
+                eprintln!(
+                    "Modeled no-fault probability: {probability:.6} (independent gate-error assumption)"
+                );
+            }
+        } else {
+            eprintln!(
+                "Rewrites: {} inverse pairs cancelled, {} rotations fused, {} identities removed",
+                result.cancellations, result.fusions, result.identities_removed
+            );
+        }
         if let Some(swaps) = routing_swaps {
             let topology = coupling_map
                 .as_ref()
@@ -1732,7 +1827,7 @@ fn print_help() {
         "       quantumforge compile --input FILE|- [--output FILE|-] [--target PROFILE.json] [--schedule] [--no-optimize] [--force]"
     );
     println!(
-        "       quantumforge optimize QUBITS all|conservative [--line | --topology FILE] [--verify [--compare]] [--thermal T1 T2 BETA_DELTA ONE_QUBIT_TIME TWO_QUBIT_TIME] [--input FILE] [--format json|qasm] [--report FILE] [--force] [Circuit[...]]"
+        "       quantumforge optimize QUBITS all|conservative|adaptive [--gate-error ONE_QUBIT_RATE TWO_QUBIT_RATE] [--min-success PROBABILITY] [--line | --topology FILE] [--verify [--compare]] [--thermal T1 T2 BETA_DELTA ONE_QUBIT_TIME TWO_QUBIT_TIME] [--input FILE] [--format json|qasm] [--report FILE] [--force] [Circuit[...]]"
     );
     #[cfg(feature = "llvm")]
     println!("       quantumforge llvm-ir EXPR");
