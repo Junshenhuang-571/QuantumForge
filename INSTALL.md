@@ -27,14 +27,14 @@ maturin sdist --out dist
 
 ## Rust
 
-Published crate (currently 0.2.9 on crates.io):
+Published crate (`quantumforge` on crates.io):
 
 ```toml
 [dependencies]
-quantumforge = "0.2.9"
+quantumforge = "0.3.2"
 ```
 
-Local 0.2.10 source:
+Building from a source checkout:
 
 ```sh
 cargo install --path .
