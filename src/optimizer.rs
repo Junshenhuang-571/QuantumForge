@@ -1485,355 +1485,6 @@ impl Circuit {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::{Circuit, Gate, StateVector};
-
-    #[test]
-    fn test_identity_removal() {
-        let mut circuit = Circuit::new();
-        circuit.push(Gate::H, 0);
-        circuit.push(Gate::I, 0);
-        circuit.push(Gate::X, 0);
-
-        let result = optimize_circuit(&mut circuit, &OptimizeConfig::conservative());
-        assert_eq!(result.identities_removed, 1);
-        assert_eq!(circuit.operations().len(), 2);
-    }
-
-    #[test]
-    fn test_inverse_cancellation() {
-        let mut circuit = Circuit::new();
-        circuit.push(Gate::H, 0);
-        circuit.push(Gate::H, 0);
-        circuit.push(Gate::X, 0);
-        circuit.push(Gate::X, 0);
-
-        let result = optimize_circuit(&mut circuit, &OptimizeConfig::conservative());
-        assert_eq!(result.cancellations, 2);
-        assert_eq!(circuit.operations().len(), 0);
-    }
-
-    #[test]
-    fn test_rotation_fusion() {
-        let mut circuit = Circuit::new();
-        circuit.push(Gate::Rx(0.5), 0);
-        circuit.push(Gate::Rx(1.5), 0);
-        circuit.push(Gate::Rz(0.3), 1);
-        circuit.push(Gate::Rz(0.7), 1);
-
-        let result = optimize_circuit(&mut circuit, &OptimizeConfig::all());
-        assert_eq!(result.fusions, 2);
-        assert_eq!(circuit.operations().len(), 2);
-
-        // Check angles added correctly
-        if let crate::CircuitOp::SingleQubit {
-            gate: Gate::Rx(a), ..
-        } = &circuit.operations()[0]
-        {
-            assert!((a - 2.0).abs() < 1e-10);
-        }
-    }
-
-    #[test]
-    fn removes_zero_rotations_and_rotations_fused_to_identity() {
-        let mut circuit = Circuit::new();
-        circuit.push(Gate::Rx(0.0), 0);
-        circuit.push(Gate::Rz(0.25), 1);
-        circuit.push(Gate::Rz(-0.25), 1);
-
-        let config = OptimizeConfig {
-            fuse_rotations: true,
-            cancel_inverses: false,
-            remove_identity: true,
-            commute_gates: false,
-        };
-        let result = optimize_circuit(&mut circuit, &config);
-        assert_eq!(result.identities_removed, 2);
-        assert_eq!(result.cancellations, 0);
-        assert!(circuit.operations().is_empty());
-    }
-
-    #[test]
-    fn test_s_self_inverse() {
-        let mut circuit = Circuit::new();
-        circuit.push(Gate::S, 0);
-        circuit.push(Gate::Sdg, 0);
-
-        let result = optimize_circuit(&mut circuit, &OptimizeConfig::all());
-        assert_eq!(result.cancellations, 1);
-        assert_eq!(circuit.operations().len(), 0);
-    }
-
-    #[test]
-    fn test_end_to_end_optimization() {
-        use crate::StateVector;
-        // Circuit: H·H·X·X = I (should optimize to empty)
-        let mut circuit = Circuit::new();
-        circuit.push(Gate::H, 0);
-        circuit.push(Gate::H, 0);
-        circuit.push(Gate::X, 0);
-        circuit.push(Gate::X, 0);
-
-        let initial = StateVector::zero(1).unwrap();
-        let before = circuit.run(initial.clone()).unwrap();
-
-        optimize_circuit(&mut circuit, &OptimizeConfig::all());
-
-        let after = circuit.run(initial).unwrap();
-        // Both should produce |0⟩
-        assert!((before.amplitudes()[0].re - 1.0).abs() < 1e-10);
-        assert!((after.amplitudes()[0].re - 1.0).abs() < 1e-10);
-    }
-
-    #[test]
-    fn cancellation_pass_handles_long_inverse_sequences() {
-        let mut circuit = Circuit::new();
-        for _ in 0..2_000 {
-            circuit.push(Gate::H, 0);
-            circuit.push(Gate::H, 0);
-        }
-
-        let result = optimize_circuit(&mut circuit, &OptimizeConfig::conservative());
-        assert_eq!(result.cancellations, 2_000);
-        assert!(circuit.operations().is_empty());
-    }
-
-    #[test]
-    fn depth_tracks_large_qubit_indices_and_measurement_feed_forward() {
-        let mut circuit = Circuit::new();
-        circuit.push(Gate::H, 300);
-        circuit.measure(0, 7);
-        circuit.if_classical_bit(7, 1, Gate::X, 2);
-
-        assert_eq!(circuit_depth(&circuit), 2);
-    }
-
-    #[test]
-    fn self_optimize_reports_original_costs() {
-        let mut circuit = Circuit::new();
-        circuit.push(Gate::H, 0);
-        circuit.push(Gate::H, 0);
-        circuit.cnot(0, 1);
-
-        let result = self_optimize(&mut circuit);
-        assert_eq!(result.original_ops, 3);
-        assert_eq!(result.optimized_ops, 1);
-        assert_eq!(result.original_two_qubit, 1);
-        assert_eq!(result.optimized_two_qubit, 1);
-        assert_eq!(result.original_depth, 3);
-        assert_eq!(result.optimized_depth, 1);
-    }
-
-    #[test]
-    fn cancels_adjacent_self_inverse_two_qubit_gates() {
-        let mut circuit = Circuit::new();
-        circuit.cnot(0, 1);
-        circuit.cnot(0, 1);
-        circuit.cz(0, 1);
-        circuit.cz(0, 1);
-        circuit.swap(0, 1);
-        circuit.swap(0, 1);
-
-        let result = optimize_circuit(&mut circuit, &OptimizeConfig::conservative());
-        assert_eq!(result.cancellations, 3);
-        assert!(circuit.operations().is_empty());
-    }
-
-    #[test]
-    fn t_gate_minimization_reports_removed_t_gates() {
-        let mut circuit = Circuit::new();
-        circuit.push(Gate::T, 0);
-        circuit.push(Gate::T, 0);
-        circuit.push(Gate::Tdg, 1);
-        circuit.push(Gate::Tdg, 1);
-
-        assert_eq!(minimize_t_gates(&mut circuit), 4);
-        assert_eq!(
-            circuit.operations(),
-            &[
-                CircuitOp::SingleQubit {
-                    gate: Gate::S,
-                    target: 0,
-                },
-                CircuitOp::SingleQubit {
-                    gate: Gate::Sdg,
-                    target: 1,
-                },
-            ]
-        );
-    }
-
-    #[test]
-    fn optimized_execution_preserves_state_and_reports_reduction() {
-        let mut circuit = Circuit::new();
-        circuit.push(Gate::H, 0);
-        circuit.push(Gate::H, 0);
-        circuit.push(Gate::X, 1);
-        let initial = StateVector::zero(2).unwrap();
-        let expected = circuit.run(initial.clone()).unwrap();
-
-        let (actual, result) = circuit.run_optimized(initial).unwrap();
-        assert_eq!(result.original_ops, 3);
-        assert_eq!(result.optimized_ops, 1);
-        for (expected, actual) in expected.amplitudes().iter().zip(actual.amplitudes()) {
-            assert!((expected.re - actual.re).abs() < 1e-10);
-            assert!((expected.im - actual.im).abs() < 1e-10);
-        }
-    }
-
-    #[test]
-    fn cost_profile_counts_logical_resources_and_depth() {
-        let mut circuit = Circuit::new();
-        circuit.push(Gate::H, 0);
-        circuit.push(Gate::T, 1);
-        circuit.push(Gate::Tdg, 1);
-        circuit.cnot(0, 1);
-        circuit.measure(1, 0);
-        circuit.if_classical_bit(0, 1, Gate::X, 0);
-
-        let profile = CircuitCostProfile::from_circuit(&circuit);
-        assert_eq!(profile.single_qubit_gates, 1);
-        assert_eq!(profile.t_gates, 1);
-        assert_eq!(profile.tdg_gates, 1);
-        assert_eq!(profile.cnot_gates, 1);
-        assert_eq!(profile.measurements, 1);
-        assert_eq!(profile.conditional_gates, 1);
-        assert_eq!(profile.channels, 0);
-        assert_eq!(profile.qubits, 2);
-        assert_eq!(profile.depth, 5);
-        assert_eq!(profile.total_gates(), 6);
-    }
-
-    #[test]
-    fn cost_model_can_emphasize_two_qubit_gates_and_depth() {
-        let mut circuit = Circuit::new();
-        circuit.push(Gate::H, 0);
-        circuit.cnot(0, 1);
-        circuit.cz(1, 2);
-        let profile = CircuitCostProfile::from_circuit(&circuit);
-        let model = CircuitCostModel {
-            single_qubit_gate: 0.0,
-            cnot_gate: 10.0,
-            cz_gate: 8.0,
-            depth: 2.0,
-            qubit: 3.0,
-            ..CircuitCostModel::default()
-        };
-
-        assert_eq!(
-            model.estimate(&profile).unwrap(),
-            10.0 + 8.0 + 2.0 * 3.0 + 3.0 * 3.0
-        );
-    }
-
-    #[test]
-    fn backend_cost_profile_counts_routing_swaps_once() {
-        let mut circuit = Circuit::new();
-        circuit.cnot(0, 2);
-        let coupling = CouplingMap::linear(3);
-        let model = CircuitCostModel {
-            cnot_gate: 0.0,
-            swap_gate: 3.0,
-            ..CircuitCostModel::default()
-        };
-
-        let profile = BackendCostProfile::from_circuit(&circuit, Some(&coupling), 0.0).unwrap();
-        assert_eq!(profile.routing_swaps, 2);
-        assert_eq!(profile.profile.swap_gates, 0);
-        assert_eq!(profile.estimate_with_model(&model).unwrap(), 6.0);
-    }
-
-    #[test]
-    fn optimization_cost_profiles_show_t_count_reduction() {
-        let mut circuit = Circuit::new();
-        circuit.push(Gate::T, 0);
-        circuit.push(Gate::T, 0);
-        circuit.push(Gate::Tdg, 1);
-        circuit.push(Gate::Tdg, 1);
-        let fault_tolerant = CircuitCostModel {
-            single_qubit_gate: 0.0,
-            t_gate: 1.0,
-            tdg_gate: 1.0,
-            ..CircuitCostModel::default()
-        };
-
-        let before = fault_tolerant
-            .estimate(&CircuitCostProfile::from_circuit(&circuit))
-            .unwrap();
-        optimize_circuit(&mut circuit, &OptimizeConfig::all());
-        let after = fault_tolerant
-            .estimate(&CircuitCostProfile::from_circuit(&circuit))
-            .unwrap();
-
-        assert_eq!(before, 4.0);
-        assert_eq!(after, 0.0);
-    }
-
-    #[test]
-    fn cost_aware_optimization_applies_only_strict_improvements() {
-        let mut circuit = Circuit::new();
-        circuit.push(Gate::T, 0);
-        circuit.push(Gate::T, 0);
-        let model = CircuitCostModel::default();
-        let (optimized, decision) =
-            optimize_for_cost_model(&circuit, &OptimizeConfig::all(), &model).unwrap();
-
-        assert!(decision.applied);
-        assert_eq!(decision.original_cost, 2.0);
-        assert_eq!(decision.candidate_cost, 1.0);
-        assert_eq!(optimized.operations().len(), 1);
-        assert_eq!(circuit.operations().len(), 2);
-
-        let t_weighted = CircuitCostModel {
-            single_qubit_gate: 100.0,
-            t_gate: 1.0,
-            tdg_gate: 1.0,
-            ..CircuitCostModel::default()
-        };
-        let (unchanged, decision) =
-            optimize_for_cost_model(&circuit, &OptimizeConfig::all(), &t_weighted).unwrap();
-        assert!(!decision.applied);
-        assert_eq!(decision.candidate_cost, 100.0);
-        assert_eq!(unchanged.operations(), circuit.operations());
-    }
-
-    #[test]
-    fn cost_model_rejects_negative_nonfinite_and_overflowing_costs() {
-        let profile = CircuitCostProfile {
-            single_qubit_gates: 2,
-            ..CircuitCostProfile::default()
-        };
-        let negative = CircuitCostModel {
-            cnot_gate: -1.0,
-            ..CircuitCostModel::default()
-        };
-        assert!(matches!(
-            negative.estimate(&profile),
-            Err(CircuitCostModelError::InvalidWeight { .. })
-        ));
-
-        let non_finite = CircuitCostModel {
-            depth: f64::NAN,
-            ..CircuitCostModel::default()
-        };
-        assert!(matches!(
-            non_finite.estimate(&profile),
-            Err(CircuitCostModelError::InvalidWeight { .. })
-        ));
-
-        let overflowing = CircuitCostModel {
-            single_qubit_gate: f64::MAX,
-            ..CircuitCostModel::default()
-        };
-        assert_eq!(
-            overflowing.estimate(&profile),
-            Err(CircuitCostModelError::NonFiniteEstimate)
-        );
-    }
-}
-
 /// T-gate statistics for a circuit.
 #[derive(Clone, Debug, Default)]
 pub struct TGateStats {
@@ -2281,5 +1932,354 @@ fn apply_op(sv: &mut crate::StateVector, op: &CircuitOp) {
             sv.apply_cz(*first, *second).unwrap();
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Circuit, Gate, StateVector};
+
+    #[test]
+    fn test_identity_removal() {
+        let mut circuit = Circuit::new();
+        circuit.push(Gate::H, 0);
+        circuit.push(Gate::I, 0);
+        circuit.push(Gate::X, 0);
+
+        let result = optimize_circuit(&mut circuit, &OptimizeConfig::conservative());
+        assert_eq!(result.identities_removed, 1);
+        assert_eq!(circuit.operations().len(), 2);
+    }
+
+    #[test]
+    fn test_inverse_cancellation() {
+        let mut circuit = Circuit::new();
+        circuit.push(Gate::H, 0);
+        circuit.push(Gate::H, 0);
+        circuit.push(Gate::X, 0);
+        circuit.push(Gate::X, 0);
+
+        let result = optimize_circuit(&mut circuit, &OptimizeConfig::conservative());
+        assert_eq!(result.cancellations, 2);
+        assert_eq!(circuit.operations().len(), 0);
+    }
+
+    #[test]
+    fn test_rotation_fusion() {
+        let mut circuit = Circuit::new();
+        circuit.push(Gate::Rx(0.5), 0);
+        circuit.push(Gate::Rx(1.5), 0);
+        circuit.push(Gate::Rz(0.3), 1);
+        circuit.push(Gate::Rz(0.7), 1);
+
+        let result = optimize_circuit(&mut circuit, &OptimizeConfig::all());
+        assert_eq!(result.fusions, 2);
+        assert_eq!(circuit.operations().len(), 2);
+
+        // Check angles added correctly
+        if let crate::CircuitOp::SingleQubit {
+            gate: Gate::Rx(a), ..
+        } = &circuit.operations()[0]
+        {
+            assert!((a - 2.0).abs() < 1e-10);
+        }
+    }
+
+    #[test]
+    fn removes_zero_rotations_and_rotations_fused_to_identity() {
+        let mut circuit = Circuit::new();
+        circuit.push(Gate::Rx(0.0), 0);
+        circuit.push(Gate::Rz(0.25), 1);
+        circuit.push(Gate::Rz(-0.25), 1);
+
+        let config = OptimizeConfig {
+            fuse_rotations: true,
+            cancel_inverses: false,
+            remove_identity: true,
+            commute_gates: false,
+        };
+        let result = optimize_circuit(&mut circuit, &config);
+        assert_eq!(result.identities_removed, 2);
+        assert_eq!(result.cancellations, 0);
+        assert!(circuit.operations().is_empty());
+    }
+
+    #[test]
+    fn test_s_self_inverse() {
+        let mut circuit = Circuit::new();
+        circuit.push(Gate::S, 0);
+        circuit.push(Gate::Sdg, 0);
+
+        let result = optimize_circuit(&mut circuit, &OptimizeConfig::all());
+        assert_eq!(result.cancellations, 1);
+        assert_eq!(circuit.operations().len(), 0);
+    }
+
+    #[test]
+    fn test_end_to_end_optimization() {
+        use crate::StateVector;
+        // Circuit: H·H·X·X = I (should optimize to empty)
+        let mut circuit = Circuit::new();
+        circuit.push(Gate::H, 0);
+        circuit.push(Gate::H, 0);
+        circuit.push(Gate::X, 0);
+        circuit.push(Gate::X, 0);
+
+        let initial = StateVector::zero(1).unwrap();
+        let before = circuit.run(initial.clone()).unwrap();
+
+        optimize_circuit(&mut circuit, &OptimizeConfig::all());
+
+        let after = circuit.run(initial).unwrap();
+        // Both should produce |0⟩
+        assert!((before.amplitudes()[0].re - 1.0).abs() < 1e-10);
+        assert!((after.amplitudes()[0].re - 1.0).abs() < 1e-10);
+    }
+
+    #[test]
+    fn cancellation_pass_handles_long_inverse_sequences() {
+        let mut circuit = Circuit::new();
+        for _ in 0..2_000 {
+            circuit.push(Gate::H, 0);
+            circuit.push(Gate::H, 0);
+        }
+
+        let result = optimize_circuit(&mut circuit, &OptimizeConfig::conservative());
+        assert_eq!(result.cancellations, 2_000);
+        assert!(circuit.operations().is_empty());
+    }
+
+    #[test]
+    fn depth_tracks_large_qubit_indices_and_measurement_feed_forward() {
+        let mut circuit = Circuit::new();
+        circuit.push(Gate::H, 300);
+        circuit.measure(0, 7);
+        circuit.if_classical_bit(7, 1, Gate::X, 2);
+
+        assert_eq!(circuit_depth(&circuit), 2);
+    }
+
+    #[test]
+    fn self_optimize_reports_original_costs() {
+        let mut circuit = Circuit::new();
+        circuit.push(Gate::H, 0);
+        circuit.push(Gate::H, 0);
+        circuit.cnot(0, 1);
+
+        let result = self_optimize(&mut circuit);
+        assert_eq!(result.original_ops, 3);
+        assert_eq!(result.optimized_ops, 1);
+        assert_eq!(result.original_two_qubit, 1);
+        assert_eq!(result.optimized_two_qubit, 1);
+        assert_eq!(result.original_depth, 3);
+        assert_eq!(result.optimized_depth, 1);
+    }
+
+    #[test]
+    fn cancels_adjacent_self_inverse_two_qubit_gates() {
+        let mut circuit = Circuit::new();
+        circuit.cnot(0, 1);
+        circuit.cnot(0, 1);
+        circuit.cz(0, 1);
+        circuit.cz(0, 1);
+        circuit.swap(0, 1);
+        circuit.swap(0, 1);
+
+        let result = optimize_circuit(&mut circuit, &OptimizeConfig::conservative());
+        assert_eq!(result.cancellations, 3);
+        assert!(circuit.operations().is_empty());
+    }
+
+    #[test]
+    fn t_gate_minimization_reports_removed_t_gates() {
+        let mut circuit = Circuit::new();
+        circuit.push(Gate::T, 0);
+        circuit.push(Gate::T, 0);
+        circuit.push(Gate::Tdg, 1);
+        circuit.push(Gate::Tdg, 1);
+
+        assert_eq!(minimize_t_gates(&mut circuit), 4);
+        assert_eq!(
+            circuit.operations(),
+            &[
+                CircuitOp::SingleQubit {
+                    gate: Gate::S,
+                    target: 0,
+                },
+                CircuitOp::SingleQubit {
+                    gate: Gate::Sdg,
+                    target: 1,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn optimized_execution_preserves_state_and_reports_reduction() {
+        let mut circuit = Circuit::new();
+        circuit.push(Gate::H, 0);
+        circuit.push(Gate::H, 0);
+        circuit.push(Gate::X, 1);
+        let initial = StateVector::zero(2).unwrap();
+        let expected = circuit.run(initial.clone()).unwrap();
+
+        let (actual, result) = circuit.run_optimized(initial).unwrap();
+        assert_eq!(result.original_ops, 3);
+        assert_eq!(result.optimized_ops, 1);
+        for (expected, actual) in expected.amplitudes().iter().zip(actual.amplitudes()) {
+            assert!((expected.re - actual.re).abs() < 1e-10);
+            assert!((expected.im - actual.im).abs() < 1e-10);
+        }
+    }
+
+    #[test]
+    fn cost_profile_counts_logical_resources_and_depth() {
+        let mut circuit = Circuit::new();
+        circuit.push(Gate::H, 0);
+        circuit.push(Gate::T, 1);
+        circuit.push(Gate::Tdg, 1);
+        circuit.cnot(0, 1);
+        circuit.measure(1, 0);
+        circuit.if_classical_bit(0, 1, Gate::X, 0);
+
+        let profile = CircuitCostProfile::from_circuit(&circuit);
+        assert_eq!(profile.single_qubit_gates, 1);
+        assert_eq!(profile.t_gates, 1);
+        assert_eq!(profile.tdg_gates, 1);
+        assert_eq!(profile.cnot_gates, 1);
+        assert_eq!(profile.measurements, 1);
+        assert_eq!(profile.conditional_gates, 1);
+        assert_eq!(profile.channels, 0);
+        assert_eq!(profile.qubits, 2);
+        assert_eq!(profile.depth, 5);
+        assert_eq!(profile.total_gates(), 6);
+    }
+
+    #[test]
+    fn cost_model_can_emphasize_two_qubit_gates_and_depth() {
+        let mut circuit = Circuit::new();
+        circuit.push(Gate::H, 0);
+        circuit.cnot(0, 1);
+        circuit.cz(1, 2);
+        let profile = CircuitCostProfile::from_circuit(&circuit);
+        let model = CircuitCostModel {
+            single_qubit_gate: 0.0,
+            cnot_gate: 10.0,
+            cz_gate: 8.0,
+            depth: 2.0,
+            qubit: 3.0,
+            ..CircuitCostModel::default()
+        };
+
+        assert_eq!(
+            model.estimate(&profile).unwrap(),
+            10.0 + 8.0 + 2.0 * 3.0 + 3.0 * 3.0
+        );
+    }
+
+    #[test]
+    fn backend_cost_profile_counts_routing_swaps_once() {
+        let mut circuit = Circuit::new();
+        circuit.cnot(0, 2);
+        let coupling = CouplingMap::linear(3);
+        let model = CircuitCostModel {
+            cnot_gate: 0.0,
+            swap_gate: 3.0,
+            ..CircuitCostModel::default()
+        };
+
+        let profile = BackendCostProfile::from_circuit(&circuit, Some(&coupling), 0.0).unwrap();
+        assert_eq!(profile.routing_swaps, 2);
+        assert_eq!(profile.profile.swap_gates, 0);
+        assert_eq!(profile.estimate_with_model(&model).unwrap(), 6.0);
+    }
+
+    #[test]
+    fn optimization_cost_profiles_show_t_count_reduction() {
+        let mut circuit = Circuit::new();
+        circuit.push(Gate::T, 0);
+        circuit.push(Gate::T, 0);
+        circuit.push(Gate::Tdg, 1);
+        circuit.push(Gate::Tdg, 1);
+        let fault_tolerant = CircuitCostModel {
+            single_qubit_gate: 0.0,
+            t_gate: 1.0,
+            tdg_gate: 1.0,
+            ..CircuitCostModel::default()
+        };
+
+        let before = fault_tolerant
+            .estimate(&CircuitCostProfile::from_circuit(&circuit))
+            .unwrap();
+        optimize_circuit(&mut circuit, &OptimizeConfig::all());
+        let after = fault_tolerant
+            .estimate(&CircuitCostProfile::from_circuit(&circuit))
+            .unwrap();
+
+        assert_eq!(before, 4.0);
+        assert_eq!(after, 0.0);
+    }
+
+    #[test]
+    fn cost_aware_optimization_applies_only_strict_improvements() {
+        let mut circuit = Circuit::new();
+        circuit.push(Gate::T, 0);
+        circuit.push(Gate::T, 0);
+        let model = CircuitCostModel::default();
+        let (optimized, decision) =
+            optimize_for_cost_model(&circuit, &OptimizeConfig::all(), &model).unwrap();
+
+        assert!(decision.applied);
+        assert_eq!(decision.original_cost, 2.0);
+        assert_eq!(decision.candidate_cost, 1.0);
+        assert_eq!(optimized.operations().len(), 1);
+        assert_eq!(circuit.operations().len(), 2);
+
+        let t_weighted = CircuitCostModel {
+            single_qubit_gate: 100.0,
+            t_gate: 1.0,
+            tdg_gate: 1.0,
+            ..CircuitCostModel::default()
+        };
+        let (unchanged, decision) =
+            optimize_for_cost_model(&circuit, &OptimizeConfig::all(), &t_weighted).unwrap();
+        assert!(!decision.applied);
+        assert_eq!(decision.candidate_cost, 100.0);
+        assert_eq!(unchanged.operations(), circuit.operations());
+    }
+
+    #[test]
+    fn cost_model_rejects_negative_nonfinite_and_overflowing_costs() {
+        let profile = CircuitCostProfile {
+            single_qubit_gates: 2,
+            ..CircuitCostProfile::default()
+        };
+        let negative = CircuitCostModel {
+            cnot_gate: -1.0,
+            ..CircuitCostModel::default()
+        };
+        assert!(matches!(
+            negative.estimate(&profile),
+            Err(CircuitCostModelError::InvalidWeight { .. })
+        ));
+
+        let non_finite = CircuitCostModel {
+            depth: f64::NAN,
+            ..CircuitCostModel::default()
+        };
+        assert!(matches!(
+            non_finite.estimate(&profile),
+            Err(CircuitCostModelError::InvalidWeight { .. })
+        ));
+
+        let overflowing = CircuitCostModel {
+            single_qubit_gate: f64::MAX,
+            ..CircuitCostModel::default()
+        };
+        assert_eq!(
+            overflowing.estimate(&profile),
+            Err(CircuitCostModelError::NonFiniteEstimate)
+        );
     }
 }
