@@ -34,7 +34,9 @@ pub enum InitialPlacement {
     /// Rank logical interaction degree against physical coupling degree.
     InteractionDegree,
     /// Improve the initial placement using the router's exact inserted-SWAP
-    /// count as a local-search objective.
+    /// count as a local-search objective, or, when the target carries a
+    /// calibration snapshot, minimize expected log-error first and SWAP count
+    /// only to break ties.
     SwapCount,
 }
 
@@ -98,7 +100,11 @@ impl From<Gate> for SingleQubitGate {
     }
 }
 
-/// A validated device-neutral topology and native entangler constraint.
+/// A validated device-neutral topology, native entangler constraint, and
+/// optional calibration snapshot.
+///
+/// The calibration is data the caller supplies, mirroring a device snapshot;
+/// nothing here fetches it from hardware or refreshes it over time.
 #[derive(Clone, Debug)]
 pub struct TargetProfile {
     coupling: CouplingMap,
@@ -109,6 +115,7 @@ pub struct TargetProfile {
     single_qubit_gates: Vec<SingleQubitGate>,
     supports_measurement: bool,
     supports_classical_control: bool,
+    fidelities: Option<TargetFidelities>,
 }
 
 impl TargetProfile {
@@ -149,6 +156,7 @@ impl TargetProfile {
             single_qubit_gates: default_single_qubit_gates(),
             supports_measurement: true,
             supports_classical_control: true,
+            fidelities: None,
         })
     }
 
@@ -179,6 +187,78 @@ impl TargetProfile {
     pub fn with_classical_control_support(mut self, supported: bool) -> Self {
         self.supports_classical_control = supported;
         self
+    }
+
+    /// Attach a gate-fidelity calibration snapshot to this target.
+    ///
+    /// `one_qubit` gives the fidelity of the native single-qubit gate on each
+    /// physical qubit and `two_qubit` the fidelity of the native entangler on
+    /// each coupling edge, both indexed to match `coupling()`. Fidelity is the
+    /// complement of error rate: `1.0` is perfect, `0.5` is a coin flip.
+    ///
+    /// Placement under `InitialPlacement::SwapCount` weighs every entangler by
+    /// its log-fidelity cost, so interactions land on reliable edges first,
+    /// and `adaptive_optimize_for_target` scores candidate success
+    /// probabilities edge-by-edge instead of one flat per-arity rate. Without
+    /// a snapshot both paths keep their prior uniform behavior.
+    ///
+    /// Fails when a vector length does not match the topology, an entry is
+    /// outside `(0, 1]`, or an edge key is not a coupling edge.
+    pub fn with_fidelities(
+        mut self,
+        one_qubit: Vec<f64>,
+        two_qubit: Vec<((usize, usize), f64)>,
+    ) -> Result<Self, TargetValidationError> {
+        let num_qubits = self.coupling.num_qubits;
+        if one_qubit.len() != num_qubits {
+            return Err(TargetValidationError::FidelityVectorLength {
+                provided: one_qubit.len(),
+                expected: num_qubits,
+            });
+        }
+        for (index, value) in one_qubit.iter().enumerate() {
+            if !(value.is_finite() && *value > 0.0 && *value <= 1.0) {
+                return Err(TargetValidationError::FidelityOutOfRange {
+                    location: format!("one-qubit qubit {index}"),
+                    value: value.to_string(),
+                });
+            }
+        }
+        let mut table = vec![1.0f64; num_qubits * num_qubits];
+        for (index, (pair, value)) in two_qubit.iter().enumerate() {
+            let (first, second) = *pair;
+            if !(value.is_finite() && *value > 0.0 && *value <= 1.0) {
+                return Err(TargetValidationError::FidelityOutOfRange {
+                    location: format!("two-qubit edge ({first}, {second})"),
+                    value: value.to_string(),
+                });
+            }
+            if !self.coupling.are_connected(first, second) {
+                return Err(TargetValidationError::FidelityEdgeAbsent { first, second });
+            }
+            let (low, high) = canonical_pair(first, second);
+            if index > 0
+                && two_qubit[..index]
+                    .iter()
+                    .any(|(earlier, _)| canonical_pair(earlier.0, earlier.1) == (low, high))
+            {
+                return Err(TargetValidationError::DuplicateFidelityEdge { first, second });
+            }
+            table[low * num_qubits + high] = *value;
+            table[high * num_qubits + low] = *value;
+        }
+        self.fidelities = Some(TargetFidelities {
+            one_qubit,
+            entries: two_qubit,
+            table,
+            num_qubits,
+        });
+        Ok(self)
+    }
+
+    /// The attached calibration snapshot, or `None` for uniform fidelity.
+    pub fn fidelities(&self) -> Option<&TargetFidelities> {
+        self.fidelities.as_ref()
     }
 
     /// Restrict native CNOT operations to explicit directed edges.
@@ -311,6 +391,20 @@ impl TargetProfile {
             single_qubit_gates: self.single_qubit_gates.clone(),
             supports_measurement: self.supports_measurement,
             supports_classical_control: self.supports_classical_control,
+            one_qubit_fidelities: self
+                .fidelities
+                .as_ref()
+                .map(|snapshot| snapshot.one_qubit.clone()),
+            entangler_fidelities: self.fidelities.as_ref().map(|snapshot| {
+                snapshot
+                    .entries
+                    .iter()
+                    .map(|(edge, fidelity)| EntanglerFidelityEntry {
+                        edge: *edge,
+                        fidelity: *fidelity,
+                    })
+                    .collect()
+            }),
         })
     }
 
@@ -356,6 +450,22 @@ impl TargetProfile {
                 ));
             }
         }
+        let profile = match (
+            document.one_qubit_fidelities.clone(),
+            document.entangler_fidelities.clone(),
+        ) {
+            (None, None) => profile,
+            (one_qubit, entangler) => {
+                let pairs: Vec<((usize, usize), f64)> = entangler
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|entry| ((entry.edge.0, entry.edge.1), entry.fidelity))
+                    .collect();
+                profile
+                    .with_fidelities(one_qubit.unwrap_or_default(), pairs)
+                    .map_err(|error| invalid_artifact(error.to_string()))?
+            }
+        };
         Ok(Self {
             coupling: profile.coupling,
             entangler_basis,
@@ -365,6 +475,7 @@ impl TargetProfile {
             single_qubit_gates: document.single_qubit_gates,
             supports_measurement: document.supports_measurement,
             supports_classical_control: document.supports_classical_control,
+            fidelities: profile.fidelities,
         })
     }
 }
@@ -387,6 +498,53 @@ pub struct LoweredProgram {
     direction_corrections: usize,
     one_qubit_decompositions: usize,
     entangler_basis: EntanglerBasis,
+}
+
+/// Per-qubit and per-edge gate fidelities supplied with a target profile.
+///
+/// The snapshot is caller-provided device data. `one_qubit[p]` is the fidelity
+/// of the native single-qubit gate on physical qubit `p`; entangler fidelities
+/// are stored symmetrically in a `num_qubits`-wide row-major table, with
+/// unlisted edges left at `1.0`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TargetFidelities {
+    one_qubit: Vec<f64>,
+    entries: Vec<((usize, usize), f64)>,
+    table: Vec<f64>,
+    num_qubits: usize,
+}
+
+impl TargetFidelities {
+    /// Native single-qubit gate fidelity on physical qubit `qubit`.
+    pub fn single_qubit_fidelity(&self, qubit: usize) -> f64 {
+        self.one_qubit[qubit]
+    }
+
+    /// Native entangler fidelity on the undirected edge `(first, second)`.
+    ///
+    /// Edges absent from the snapshot report `1.0`.
+    pub fn entangler_fidelity(&self, first: usize, second: usize) -> f64 {
+        self.table[first * self.num_qubits + second]
+    }
+
+    /// The edges the snapshot actually lists, in the order supplied.
+    pub fn entangler_entries(&self) -> &[((usize, usize), f64)] {
+        &self.entries
+    }
+
+    /// Number of physical qubits the snapshot covers.
+    pub fn num_qubits(&self) -> usize {
+        self.num_qubits
+    }
+}
+
+/// Order an undirected qubit pair so `(a, b)` and `(b, a)` compare equal.
+fn canonical_pair(first: usize, second: usize) -> (usize, usize) {
+    if first <= second {
+        (first, second)
+    } else {
+        (second, first)
+    }
 }
 
 /// Gate-class duration and error assumptions for target-aware adaptive search.
@@ -597,8 +755,35 @@ pub fn adaptive_optimize_for_target(
         }
         let one_count = profile.single_qubit_gates + profile.t_gates + profile.tdg_gates;
         let two_count = profile.cnot_gates + profile.cz_gates + profile.swap_gates;
-        let probability = (1.0 - calibration.one_qubit_error_rate).powf(one_count as f64)
-            * (1.0 - calibration.two_qubit_error_rate).powf(two_count as f64);
+        let probability = match target.fidelities() {
+            // Per-qubit and per-edge snapshot: every emitted gate is weighted by
+            // the fidelity of the specific wire or edge it landed on, so a
+            // placement that parks interactions on noisy edges scores worse even
+            // when the gate count is unchanged.
+            Some(snapshot) => program
+                .ir()
+                .operations()
+                .iter()
+                .fold(1.0f64, |acc, operation| {
+                    acc * match *operation {
+                        IrOperation::Gate { target, .. }
+                        | IrOperation::Channel { target, .. }
+                        | IrOperation::Measure { target, .. }
+                        | IrOperation::ConditionalGate { target, .. } => {
+                            snapshot.single_qubit_fidelity(target.index())
+                        }
+                        IrOperation::Cnot { control, target } => {
+                            snapshot.entangler_fidelity(control.index(), target.index())
+                        }
+                        IrOperation::Cz { first, second }
+                        | IrOperation::Swap { first, second } => {
+                            snapshot.entangler_fidelity(first.index(), second.index())
+                        }
+                    }
+                }),
+            None => (1.0 - calibration.one_qubit_error_rate).powf(one_count as f64)
+                * (1.0 - calibration.two_qubit_error_rate).powf(two_count as f64),
+        };
         Ok((profile, duration, cost, probability))
     };
 
@@ -1047,6 +1232,17 @@ struct TargetProfileDocument {
     supports_measurement: bool,
     #[serde(default = "default_true")]
     supports_classical_control: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    one_qubit_fidelities: Option<Vec<f64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    entangler_fidelities: Option<Vec<EntanglerFidelityEntry>>,
+}
+
+/// One calibrated coupling edge in a serialized target profile.
+#[derive(Clone, Serialize, Deserialize)]
+struct EntanglerFidelityEntry {
+    edge: (usize, usize),
+    fidelity: f64,
 }
 
 fn invalid_artifact(message: impl Into<String>) -> serde_json::Error {
@@ -1261,6 +1457,34 @@ pub enum TargetValidationError {
         /// Missing native gate family.
         gate: SingleQubitGate,
     },
+    /// A fidelity vector length does not match the topology.
+    FidelityVectorLength {
+        /// Vector length supplied.
+        provided: usize,
+        /// Number of physical qubits.
+        expected: usize,
+    },
+    /// A fidelity is not finite or outside `(0, 1]`.
+    FidelityOutOfRange {
+        /// Which qubit or edge carried the bad value.
+        location: String,
+        /// The invalid value, formatted for display so the error stays `Eq`.
+        value: String,
+    },
+    /// A fidelity references a pair that is not a coupling edge.
+    FidelityEdgeAbsent {
+        /// First qubit of the pair.
+        first: usize,
+        /// Second qubit of the pair.
+        second: usize,
+    },
+    /// The same undirected edge appears twice in the fidelity list.
+    DuplicateFidelityEdge {
+        /// First qubit of the edge as supplied.
+        first: usize,
+        /// Second qubit of the edge as supplied.
+        second: usize,
+    },
 }
 
 impl fmt::Display for TargetValidationError {
@@ -1305,6 +1529,22 @@ impl fmt::Display for TargetValidationError {
             Self::MissingBasisGate { basis, gate } => write!(
                 f,
                 "one-qubit basis {basis:?} requires native gate family {gate:?}"
+            ),
+            Self::FidelityVectorLength { provided, expected } => write!(
+                f,
+                "fidelity vector has {provided} entries but the target has {expected} qubits"
+            ),
+            Self::FidelityOutOfRange { location, value } => write!(
+                f,
+                "fidelity for {location} is {value}, expected a finite value in (0, 1]"
+            ),
+            Self::FidelityEdgeAbsent { first, second } => write!(
+                f,
+                "fidelity references ({first}, {second}) which is not a coupling edge"
+            ),
+            Self::DuplicateFidelityEdge { first, second } => write!(
+                f,
+                "fidelity for edge ({first}, {second}) is given more than once"
             ),
         }
     }
@@ -1368,33 +1608,84 @@ fn interaction_degree_mapping(ir: &QuantumIr, target: &TargetProfile) -> Vec<usi
     mapping
 }
 
-fn topology_distances(target: &TargetProfile) -> Vec<Vec<Option<usize>>> {
+/// A placement candidate scored by expected log-error, then by inserted SWAPs.
+///
+/// `log_error` is zero for every candidate when the target carries no
+/// calibration snapshot, which leaves the comparison entirely to `swaps` and so
+/// reproduces the original swap-count objective exactly.
+#[derive(Clone, Copy, Debug)]
+struct PlacementCost {
+    log_error: f64,
+    swaps: usize,
+}
+
+impl PlacementCost {
+    /// Whether `self` is strictly better than `other`.
+    fn is_better_than(self, other: Self) -> bool {
+        self.log_error < other.log_error - 1e-12
+            || ((self.log_error - other.log_error).abs() <= 1e-12 && self.swaps < other.swaps)
+    }
+
+    /// Whether two costs tie closely enough that the mapping order decides.
+    fn ties(self, other: Self) -> bool {
+        (self.log_error - other.log_error).abs() <= 1e-12 && self.swaps == other.swaps
+    }
+}
+
+/// The negated natural log of a fidelity, i.e. the weight of a perfect gate.
+fn log_error(fidelity: f64) -> f64 {
+    -fidelity.ln()
+}
+
+/// Per-entangler cost of the best coupling path between two physical qubits,
+/// as `(log-error, hops)` under lexicographic minimization.
+///
+/// Without a calibration snapshot every edge weighs zero, so the search
+/// degenerates to hop count and the reported errors match the topological
+/// distances the previous implementation used. A SWAP is priced at two
+/// entangler equivalents because lowering one needs more than one native
+/// entangler; the constant is a modeling choice, not a device measurement.
+fn topology_path_costs(target: &TargetProfile) -> Vec<Vec<Option<(f64, usize)>>> {
     let coupling = target.coupling();
-    (0..coupling.num_qubits)
+    let count = coupling.num_qubits;
+    let edge_error = |first: usize, second: usize| -> f64 {
+        target.fidelities().map_or(0.0, |calibration| {
+            log_error(calibration.entangler_fidelity(first, second))
+        })
+    };
+    (0..count)
         .map(|start| {
-            let mut distances = vec![None; coupling.num_qubits];
-            let mut queue = std::collections::VecDeque::new();
-            distances[start] = Some(0);
-            queue.push_back(start);
-            while let Some(current) = queue.pop_front() {
-                let next_distance = distances[current].unwrap() + 1;
+            let mut best: Vec<Option<(f64, usize)>> = vec![None; count];
+            best[start] = Some((0.0, 0));
+            // Dense relaxation: the topologies here are small device graphs,
+            // so repeated passes over the edge list are simpler than a heap
+            // and terminate because every weight is non-negative.
+            loop {
+                let mut changed = false;
                 for &(first, second) in &coupling.edges {
-                    let neighbor = if first == current {
-                        Some(second)
-                    } else if second == current {
-                        Some(first)
-                    } else {
-                        None
-                    };
-                    if let Some(neighbor) = neighbor
-                        && distances[neighbor].is_none()
-                    {
-                        distances[neighbor] = Some(next_distance);
-                        queue.push_back(neighbor);
+                    for (from, to) in [(first, second), (second, first)] {
+                        let Some((cost, hops)) = best[from] else {
+                            continue;
+                        };
+                        let next = (cost + edge_error(from, to), hops + 1);
+                        let better = match best[to] {
+                            None => true,
+                            Some(current) => {
+                                next.0 < current.0 - 1e-15
+                                    || ((next.0 - current.0).abs() <= 1e-15 && next.1 < current.1)
+                            }
+                        };
+                        if better {
+                            best[to] = Some(next);
+                            changed = true;
+                        }
                     }
                 }
+                if !changed {
+                    break;
+                }
             }
-            distances
+            best
         })
         .collect()
 }
@@ -1402,7 +1693,7 @@ fn topology_distances(target: &TargetProfile) -> Vec<Vec<Option<usize>>> {
 fn estimated_routing_swaps(
     ir: &QuantumIr,
     mapping: &[usize],
-    distances: &[Vec<Option<usize>>],
+    paths: &[Vec<Option<(f64, usize)>>],
 ) -> usize {
     let mut total = 0usize;
     for operation in ir.operations() {
@@ -1413,12 +1704,46 @@ fn estimated_routing_swaps(
             }
             _ => continue,
         };
-        let Some(distance) = distances[mapping[first]][mapping[second]] else {
+        let Some((_, hops)) = paths[mapping[first]][mapping[second]] else {
             return usize::MAX;
         };
-        total = total.saturating_add(distance.saturating_sub(1).saturating_mul(2));
+        total = total.saturating_add(hops.saturating_sub(1).saturating_mul(2));
     }
     total
+}
+
+/// The expected log-error of running `ir` under `mapping`.
+///
+/// Covers both the entanglers priced along their routing path and the
+/// single-qubit operations priced on the physical qubit hosting each logical
+/// one, so a logical qubit moved onto a noisy wire pays for every gate it
+/// carries. Returns `None` when the target has no calibration snapshot.
+fn placement_log_error(
+    ir: &QuantumIr,
+    mapping: &[usize],
+    paths: &[Vec<Option<(f64, usize)>>],
+    calibration: &TargetFidelities,
+) -> Option<f64> {
+    let mut total = 0.0f64;
+    for operation in ir.operations() {
+        match *operation {
+            IrOperation::Cnot { control, target } => {
+                let (cost, _) = paths[mapping[control.index()]][mapping[target.index()]]?;
+                total += cost;
+            }
+            IrOperation::Cz { first, second } | IrOperation::Swap { first, second } => {
+                let (cost, _) = paths[mapping[first.index()]][mapping[second.index()]]?;
+                total += cost;
+            }
+            IrOperation::Gate { target, .. }
+            | IrOperation::Channel { target, .. }
+            | IrOperation::Measure { target, .. }
+            | IrOperation::ConditionalGate { target, .. } => {
+                total += log_error(calibration.single_qubit_fidelity(mapping[target.index()]));
+            }
+        }
+    }
+    Some(total)
 }
 
 fn swap_count_mapping(ir: &QuantumIr, target: &TargetProfile) -> Vec<usize> {
@@ -1431,12 +1756,22 @@ fn swap_count_mapping(ir: &QuantumIr, target: &TargetProfile) -> Vec<usize> {
     {
         return (0..logical_qubits).collect();
     }
-    let distances = topology_distances(target);
+    let paths = topology_path_costs(target);
+    let calibration = target.fidelities();
     let identity: Vec<usize> = (0..logical_qubits).collect();
     let degree_seed = interaction_degree_mapping(ir, target);
 
+    let cost = |mapping: &[usize]| -> PlacementCost {
+        PlacementCost {
+            log_error: calibration
+                .and_then(|snapshot| placement_log_error(ir, mapping, &paths, snapshot))
+                .unwrap_or(0.0),
+            swaps: estimated_routing_swaps(ir, mapping, &paths),
+        }
+    };
+
     let improve = |mut mapping: Vec<usize>| {
-        let mut current_cost = estimated_routing_swaps(ir, &mapping, &distances);
+        let mut current_cost = cost(&mapping);
         for _ in 0..physical_qubits {
             let mut best_mapping = None;
             let mut best_cost = current_cost;
@@ -1444,13 +1779,13 @@ fn swap_count_mapping(ir: &QuantumIr, target: &TargetProfile) -> Vec<usize> {
                 for second_logical in (first_logical + 1)..logical_qubits {
                     let mut candidate = mapping.clone();
                     candidate.swap(first_logical, second_logical);
-                    let cost = estimated_routing_swaps(ir, &candidate, &distances);
-                    if cost < best_cost
-                        || (cost == best_cost
+                    let candidate_cost = cost(&candidate);
+                    if candidate_cost.is_better_than(best_cost)
+                        || (candidate_cost.ties(best_cost)
                             && best_mapping.as_ref().is_some_and(|best| candidate < *best))
                     {
                         best_mapping = Some(candidate);
-                        best_cost = cost;
+                        best_cost = candidate_cost;
                     }
                 }
                 for physical in 0..physical_qubits {
@@ -1459,13 +1794,13 @@ fn swap_count_mapping(ir: &QuantumIr, target: &TargetProfile) -> Vec<usize> {
                     }
                     let mut candidate = mapping.clone();
                     candidate[first_logical] = physical;
-                    let cost = estimated_routing_swaps(ir, &candidate, &distances);
-                    if cost < best_cost
-                        || (cost == best_cost
+                    let candidate_cost = cost(&candidate);
+                    if candidate_cost.is_better_than(best_cost)
+                        || (candidate_cost.ties(best_cost)
                             && best_mapping.as_ref().is_some_and(|best| candidate < *best))
                     {
                         best_mapping = Some(candidate);
-                        best_cost = cost;
+                        best_cost = candidate_cost;
                     }
                 }
             }
@@ -1480,9 +1815,11 @@ fn swap_count_mapping(ir: &QuantumIr, target: &TargetProfile) -> Vec<usize> {
 
     let identity = improve(identity);
     let degree_seed = improve(degree_seed);
-    let identity_cost = estimated_routing_swaps(ir, &identity, &distances);
-    let degree_cost = estimated_routing_swaps(ir, &degree_seed, &distances);
-    if degree_cost < identity_cost || (degree_cost == identity_cost && degree_seed < identity) {
+    let identity_cost = cost(&identity);
+    let degree_cost = cost(&degree_seed);
+    if degree_cost.is_better_than(identity_cost)
+        || (degree_cost.ties(identity_cost) && degree_seed < identity)
+    {
         degree_seed
     } else {
         identity

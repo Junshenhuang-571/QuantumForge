@@ -157,10 +157,56 @@ Placement values are:
 - `interaction_degree`: rank logical interactions against physical coupling
   degree.
 - `swap_count`: bounded local search minimizes the exact inserted-SWAP count
-  predicted by the existing unweighted shortest-path router.
+  predicted by the existing unweighted shortest-path router. When the profile
+  carries a fidelity snapshot, the same search minimizes expected log-error
+  first and uses the SWAP count only to break ties.
+
+### Optional fidelity snapshot
+
+A profile may carry per-qubit and per-edge gate fidelities, supplied by the
+caller as a device snapshot:
+
+```json
+{
+  "num_qubits": 3,
+  "edges": [[0, 1], [1, 2]],
+  "native_entangler": "cx",
+  "initial_placement": "swap_count",
+  "one_qubit_fidelities": [0.9995, 0.9991, 0.9993],
+  "entangler_fidelities": [
+    { "edge": [0, 1], "fidelity": 0.992 },
+    { "edge": [1, 2], "fidelity": 0.978 }
+  ]
+}
+```
+
+Both fields are optional and are omitted from serialized output when absent.
+Fidelities are the complement of error rates and must be finite values in
+`(0, 1]`; zero is rejected because it has no finite log-error.
+`one_qubit_fidelities` needs exactly `num_qubits` entries; each
+`entangler_fidelities` entry names a pair that must be a coupling edge, given
+in either order, and no edge may appear twice. Edges absent from the list
+report `1.0`, so a partial snapshot is safe. Loading rejects each violation with
+its own reason. `TargetProfile::with_fidelities` is the Rust equivalent.
+
+When a snapshot is present:
+
+- `swap_count` placement routes interactions onto reliable edges, and prices a
+  routing detour by the fidelities along the path rather than by hop count alone.
+- `adaptive_optimize_for_target` multiplies the fidelity of the specific qubit or
+  edge each emitted operation landed on, instead of the flat
+  `one_qubit_error_rate` and `two_qubit_error_rate` assumptions, which continue
+  to apply only when no snapshot exists.
+- `quantumforge optimize ... --report` records the per-qubit and per-edge
+  wording in `model_scope`.
+
+The snapshot is a point-in-time model input. The compiler does not fetch it from
+a device, refresh it, or model drift, crosstalk, readout error, leakage, or
+correlated errors, and neither the snapshot nor the derived scores establish
+hardware performance.
 
 Placement is heuristic or explicit, not a global optimal layout. It does not
-include direction correction, timing, calibration, or hardware cost. Explicit
+include direction correction, timing, or pulse-level scheduling. Explicit
 source SWAP operations retain identity placement. The lowered artifact reports
 both `logical_to_physical` and `final_logical_to_physical`; current routing
 restores temporary SWAPs, so those mappings are presently the same.

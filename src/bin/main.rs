@@ -984,7 +984,15 @@ fn run_target_adaptive(
                     TargetDurationModel::QubitDependency => "qubit_dependency",
                 },
                 "minimum_success_probability": minimum_success_probability,
-                "model_scope": "independent identical per-gate error rates; duration from the selected duration_model above (serial sum or qubit-dependency critical path); excludes readout, leakage, correlated errors, pulse scheduling, and calibration uncertainty",
+                // The error model depends on whether the target carries a
+                // fidelity snapshot: with one, each emitted gate is weighted by
+                // the wire or edge it landed on, so claiming flat rates here
+                // would misdescribe the numbers in the same report.
+                "model_scope": if target.fidelities().is_some() {
+                    "per-qubit and per-edge fidelities read from the target snapshot; duration from the selected duration_model above (serial sum or qubit-dependency critical path); excludes readout, leakage, correlated errors, pulse scheduling, and drift in the snapshot itself"
+                } else {
+                    "independent identical per-gate error rates; duration from the selected duration_model above (serial sum or qubit-dependency critical path); excludes readout, leakage, correlated errors, pulse scheduling, and calibration uncertainty"
+                },
             },
             "candidate_search": {
                 "verified_candidates": adaptive.verified_candidates,
