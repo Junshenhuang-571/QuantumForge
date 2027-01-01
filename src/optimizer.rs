@@ -754,9 +754,20 @@ pub fn optimize_circuit(circuit: &mut Circuit, config: &OptimizeConfig) -> Optim
     }
 
     if config.commute_gates {
+        // Resynthesize before commutation so the CNOT/Rz runs are still
+        // contiguous. Commutation moves single-qubit gates across those runs
+        // and can split them into windows the phase pass cannot use. Every
+        // rewrite has lower cost, with two-qubit gate count checked first, so
+        // CNOT count and operation count cannot grow.
+        let (rewritten, _) = crate::resynthesis::resynthesize_circuit(circuit);
+        *circuit = rewritten;
         commute_for_cancellation(circuit);
-        // Re-run cancellation after commutation
+        // Re-run cancellation after commutation.
         result.cancellations += cancel_inverse_pairs(circuit);
+        // Run resynthesis again for opportunities created by commutation and
+        // cancellation.
+        let (rewritten, _) = crate::resynthesis::resynthesize_circuit(circuit);
+        *circuit = rewritten;
     }
 
     result.optimized_ops = circuit.operations().len();
@@ -1057,37 +1068,59 @@ pub struct QuantumIrOptimizeResult {
     pub cancellations: usize,
     /// Adjacent single-qubit gate pairs fused.
     pub fusions: usize,
+    /// Single-qubit runs replaced by a strictly shorter ZYZ synthesis.
+    pub single_qubit_blocks: usize,
+    /// CNOT/Rz runs replaced by a lower-cost phase-polynomial circuit.
+    pub phase_polynomials: usize,
 }
 
-/// Run the supported typed-IR optimization passes in a fixed order.
+/// Run the supported typed-IR optimization passes to a bounded fixed point.
 ///
-/// The order is identity removal, commute-assisted inverse cancellation, rotation/phase-gate
-/// fusion, then identity removal and inverse cancellation again to simplify
-/// operations exposed by fusion. Only inverse cancellation looks across known
-/// disjoint unitary operations; it does not reorder output or cross
-/// measurement, conditions, or noise channels.
+/// Each round runs the local peephole passes in a fixed order: identity
+/// removal, commute-assisted inverse cancellation, rotation/phase-gate fusion,
+/// identity removal, inverse cancellation, and then the verified resynthesis
+/// passes from [`crate::resynthesis`] (ZYZ single-qubit block synthesis and
+/// phase-polynomial folding). Rounds repeat until a round leaves the IR
+/// unchanged, up to eight rounds. Resynthesis keeps a rewrite only when the
+/// two-qubit gate count falls, or stays equal while the total gate count falls.
+/// Only inverse cancellation looks across disjoint operations; it does not
+/// reorder output or cross measurement, conditions, or noise channels.
 pub fn optimize_quantum_ir(
     ir: &QuantumIr,
 ) -> Result<(QuantumIr, QuantumIrOptimizeResult), IrValidationError> {
     let mut result = QuantumIrOptimizeResult::default();
-    let (mut current, removed) = remove_identity_gates_ir(ir)?;
-    result.identities_removed += removed;
+    let mut current = ir.clone();
+    for _ in 0..crate::resynthesis::MAX_ROUNDS {
+        let before = current.clone();
+        let (next, removed) = remove_identity_gates_ir(&current)?;
+        current = next;
+        result.identities_removed += removed;
 
-    let (next, canceled) = cancel_inverse_pairs_ir(&current)?;
-    current = next;
-    result.cancellations += canceled;
+        let (next, canceled) = cancel_inverse_pairs_ir(&current)?;
+        current = next;
+        result.cancellations += canceled;
 
-    let (next, fusions) = fuse_rotations_ir(&current)?;
-    current = next;
-    result.fusions += fusions;
+        let (next, fusions) = fuse_rotations_ir(&current)?;
+        current = next;
+        result.fusions += fusions;
 
-    let (next, removed) = remove_identity_gates_ir(&current)?;
-    current = next;
-    result.identities_removed += removed;
+        let (next, removed) = remove_identity_gates_ir(&current)?;
+        current = next;
+        result.identities_removed += removed;
 
-    let (next, canceled) = cancel_inverse_pairs_ir(&current)?;
-    current = next;
-    result.cancellations += canceled;
+        let (next, canceled) = cancel_inverse_pairs_ir(&current)?;
+        current = next;
+        result.cancellations += canceled;
+
+        let (next, resynthesis) = crate::resynthesis::resynthesize_ir(&current)?;
+        current = next;
+        result.single_qubit_blocks += resynthesis.single_qubit_blocks;
+        result.phase_polynomials += resynthesis.phase_polynomials;
+
+        if current == before {
+            break;
+        }
+    }
     Ok((current, result))
 }
 

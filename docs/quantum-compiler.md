@@ -75,6 +75,19 @@ measurements, and supported local gate definitions. Barrier is a parser no-op.
 This makes a common Pauli-ZZ evolution explicit for QAOA cost layers and
 Hamiltonian simulation while keeping target lowering in the existing CX/CZ
 pipeline. The convention is `RZZ(theta) = exp(-i theta Z⊗Z/2)`.
+
+QuantumForge also accepts `bogoliubov(theta)`, `hopping(theta)`, and
+`pairing(theta)` as two-qubit field-gate extensions. Each lowers exactly to
+CNOT and single-qubit gates. See
+[Field-theoretic gates](gates-and-decompositions.md#field-theoretic-gates).
+
+The default optimization pipeline (`optimize_quantum_ir`) runs identity
+removal, commute-assisted inverse cancellation, rotation fusion, then the
+verified resynthesis passes: ZYZ single-qubit block synthesis and
+phase-polynomial folding. Rounds repeat until the IR stops changing, up to
+eight rounds. Every resynthesis rewrite lowers cost, comparing two-qubit gate
+count first and total gate count second, and preserves the unitary up to a
+global phase.
 Reset is rejected because it requires measurement and conditional-X behavior
 not represented as a valid pure-state operation. QASM 3.0 features, including
 3.0 headers, gate modifiers, classical control flow, and unsupported

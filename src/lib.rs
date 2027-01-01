@@ -435,6 +435,8 @@ pub mod collisional;
 pub mod cuda;
 pub mod dissipative;
 pub mod experiment;
+/// Field-theoretic gate constructions and their exact native decompositions.
+pub mod field_gates;
 /// Unsupported experimental interfaces that are not part of the supported simulator surface.
 pub mod experimental {
     /// Marker stating the support status of everything in this namespace.
@@ -486,6 +488,8 @@ pub mod quantum;
 pub mod quantum_ir;
 pub mod readout;
 pub mod repl;
+/// Verified circuit resynthesis passes (ZYZ blocks, phase polynomials).
+pub mod resynthesis;
 pub mod serialize;
 pub mod simulation_plan;
 pub mod stabilizer;

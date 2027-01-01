@@ -20,6 +20,11 @@ derivation pages and runnable examples.
 | `circuit.prepare_state(amps, qubits)` | Map the all-zero input to a normalized state | One isometry node, later lowered to Ry/Rz/CNOT |
 | QASM `rzz(theta) q[a],q[b]` | `exp(-i θ Z⊗Z/2)` | QuantumForge QASM extension, exactly CX–RZ–CX |
 | `circuit.chiral_phase(theta, c, t)` | Apply Rz(-θ) on target iff control is 0 | Chiral phase node, lowered to two CNOTs and two Rz gates |
+| `circuit.pauli_rotation(theta, factors)` | `exp(-i θ P/2)` for a Pauli string `P` | CNOT parity ladder with basis-change `H`/`Sdg` gates |
+| `circuit.bogoliubov(theta, a, b)` | `exp(-i θ/2 (X_a Y_b - Y_a X_b))` | Two commuting Pauli rotations (squeezing) |
+| `circuit.hopping(theta, a, b)` | `exp(-i θ/2 (X_a X_b + Y_a Y_b))` | Two commuting Pauli rotations |
+| `circuit.pairing(theta, a, b)` | `exp(-i θ/2 (X_a X_b - Y_a Y_b))` | Two commuting Pauli rotations |
+| QASM field-gate extensions | Same gates by name | `bogoliubov`, `hopping`, `pairing` |
 
 Gate and circuit operations use qubit 0 as the least significant bit. Controls
 are coherent quantum controls unless an API explicitly says “classical”.
@@ -138,6 +143,59 @@ controlled gates above. Its exact decomposition is
 
 See the detailed [Chiral Phase Shift guide](wiki/ChiralPhaseShift.md) and
 [`examples/chiral_phase.rs`](../examples/chiral_phase.rs).
+
+## Field-theoretic gates
+
+`field_gates` defines four gates by their unitary formulas and lowers each
+one exactly to `CNOT` and single-qubit gates. The tests compare every
+decomposition against the generator exponential `exp(-i θ P/2)` built from
+Pauli matrices, up to one global phase.
+
+- `pauli_rotation_decomposition(theta, &[(axis, qubit), ...])` builds
+  `exp(-i θ P/2)` for any Pauli string: each `X` factor is rotated into `Z`
+  with `H`, each `Y` factor with `Sdg` then `H`, a CNOT ladder computes the
+  parity, one `Rz(θ)` rotates it, and the ladder and basis change are undone.
+- `bogoliubov_decomposition(theta, a, b)` is the two-mode squeezing gate
+  `exp(-i θ/2 (X_a Y_b - Y_a X_b))`. The two generators commute, so it is two
+  Pauli rotations of angles `θ` and `-θ`.
+- `hopping_decomposition(theta, a, b)` is number-conserving hopping
+  `exp(-i θ/2 (X_a X_b + Y_a Y_b))`; `pairing_decomposition` changes the sign
+  of the `Y_a Y_b` term.
+
+Longer Pauli strings use `pauli_rotation_decomposition` directly. `Circuit`
+methods `pauli_rotation`, `bogoliubov`, `hopping`, and `pairing` append these
+decompositions. The OpenQASM frontend accepts `bogoliubov`, `hopping`, and
+`pairing` as extensions, for example `bogoliubov(0.4) q[0], q[1];`. Wrong
+arity or repeated operands are rejected at parse time.
+
+Because the decompositions emit only native `CNOT` and `H`/`S`/`Sdg`/`Rz`
+gates, they route and lower through the existing target profile pipeline.
+
+## Verified resynthesis passes
+
+`resynthesis` adds two compiler passes. Each computes a compact description of
+a maximal subcircuit and keeps the rewrite only when cost decreases. Cost is
+compared by two-qubit gate count first, then by total gate count. A rewrite
+that adds a CNOT is rejected even if it removes several single-qubit gates.
+
+- **ZYZ single-qubit block synthesis.** A run of two or more adjacent
+  single-qubit gates on one qubit is multiplied into one 2×2 unitary and
+  re-expressed with at most three `Rz`/`Ry` rotations.
+- **Phase-polynomial folding.** A run of CNOTs and `Rz` rotations is compiled
+  into a parity polynomial over GF(2). Terms on equal parities are summed, zero
+  terms are dropped, and the remaining terms are rebuilt onto a parity network,
+  followed by the CNOT network that restores the run's final linear map. A pure
+  CNOT run is a special case, so this pass also removes redundant CNOT
+  networks.
+
+Every rewrite preserves the unitary up to a global phase, and measurements,
+channels, and classical conditions are barriers. `optimizer::optimize_quantum_ir`
+runs the existing peephole passes and these resynthesis passes to a bounded
+fixed point, so `quantumforge compile` and `compile_qasm2` use them by default.
+The legacy `optimize_circuit` full mode (`OptimizeConfig::all()`, used by
+`quantumforge optimize ... all`) applies the resynthesis passes both before
+commutation, while CNOT/Rz runs are contiguous, and again after its
+commute-and-cancel step.
 
 ## Verification and compiler limits
 

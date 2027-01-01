@@ -1,5 +1,29 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- **Pauli-rotation gates.** `field_gates` adds `pauli_rotation`, `bogoliubov`,
+  `hopping`, and `pairing` as exact CNOT/single-qubit decompositions of their
+  unitary formulas. `Circuit` builder methods apply them, and the OpenQASM
+  frontend accepts `bogoliubov`, `hopping`, and `pairing` extensions. Tests
+  compare every decomposition against the Pauli matrix exponential
+  `exp(-i θ P/2)` up to global phase.
+- **Verified resynthesis passes.** `resynthesis` adds ZYZ single-qubit block
+  synthesis and phase-polynomial folding over CNOT/Rz runs that restores the
+  final linear map. Cost compares two-qubit gate count first and total gate
+  count second, so a rewrite never adds a CNOT. Measurements, channels, and
+  classical conditions are barriers.
+- **Fixed-point typed optimizer.** `optimize_quantum_ir` now runs the existing
+  peephole passes and the resynthesis passes to a bounded fixed point and
+  reports `single_qubit_blocks` and `phase_polynomials` in
+  `QuantumIrOptimizeResult`. `compile_qasm2` and `quantumforge compile`
+  therefore use both passes by default. The legacy `optimize_circuit` full mode
+  (`OptimizeConfig::all()`, `quantumforge optimize ... all`) applies the
+  resynthesis passes before commutation and again after its commute/cancel
+  step.
+
 ## [0.3.2] - 2026-12-26
 
 ### Added

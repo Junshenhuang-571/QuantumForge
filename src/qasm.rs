@@ -9,6 +9,9 @@
 //! - Single-qubit gates: `x`, `y`, `z`, `h`, `s`, `sdg`, `t`, `tdg`, `rx`, `ry`, `rz`, `u1`, `u2`, `u3`, `id`
 //! - Two-qubit gates: `cx`, `cz`, `swap`
 //! - QuantumForge `rzz(theta)` extension, expanded to CX-RZ-CX
+//! - QuantumForge field-gate extensions: `bogoliubov(theta) a,b`,
+//!   `hopping(theta) a,b`, and `pairing(theta) a,b` (lowered to their exact
+//!   CNOT/Rz/H/S/Sdg decompositions)
 //! - Three-qubit gates: `ccx` (Toffoli)
 //! - `measure q[i] -> c[j];`
 //! - `barrier q;`
@@ -136,24 +139,72 @@ fn is_gate_delimiter(c: char) -> bool {
     c == '(' || c == ' ' || c == '['
 }
 
+/// A QuantumForge field-gate extension accepted by the QASM frontend.
+///
+/// Spellings are matched after removing underscores and folding ASCII case,
+/// so `bogoliubov`, `Bogoliubov`, and `BOGOLIUBOV` reach the same gate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FieldGateFamily {
+    Bogoliubov,
+    Hopping,
+    Pairing,
+}
+
+impl FieldGateFamily {
+    fn from_name(name: &str) -> Option<Self> {
+        let normalized: String = name
+            .chars()
+            .filter(|character| *character != '_')
+            .map(|character| character.to_ascii_lowercase())
+            .collect();
+        match normalized.as_str() {
+            "bogoliubov" => Some(Self::Bogoliubov),
+            "hopping" => Some(Self::Hopping),
+            "pairing" => Some(Self::Pairing),
+            _ => None,
+        }
+    }
+}
+
+/// Parameter and qubit contract for a parameterized gate name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ParameterizedGateSpec {
+    params: usize,
+    qubits: usize,
+    distinct: bool,
+    family: Option<FieldGateFamily>,
+}
+
+/// Resolve every parameterized gate family, built-in or field-gate extension,
+/// in one place so parameter count, qubit arity, and distinctness checks cannot
+/// drift apart between parsing and dispatch.
+fn parameterized_gate_spec(name: &str) -> Option<ParameterizedGateSpec> {
+    if let Some(family) = FieldGateFamily::from_name(name) {
+        return Some(ParameterizedGateSpec {
+            params: 1,
+            qubits: 2,
+            distinct: true,
+            family: Some(family),
+        });
+    }
+    let (params, qubits, distinct) = match name {
+        "rx" | "Rx" | "ry" | "Ry" | "rz" | "Rz" | "u1" | "U1" => (1, 1, false),
+        "u2" | "U2" => (2, 1, false),
+        "u3" | "U3" => (3, 1, false),
+        "rzz" | "RZZ" => (1, 2, true),
+        _ => return None,
+    };
+    Some(ParameterizedGateSpec {
+        params,
+        qubits,
+        distinct,
+        family: None,
+    })
+}
+
 /// Returns true if `name` is a parameterized gate (takes numeric arguments).
 fn is_parameterized_gate(name: &str) -> bool {
-    matches!(
-        name,
-        "rx" | "Rx"
-            | "ry"
-            | "Ry"
-            | "rz"
-            | "Rz"
-            | "rzz"
-            | "RZZ"
-            | "u1"
-            | "U1"
-            | "u2"
-            | "U2"
-            | "u3"
-            | "U3"
-    )
+    parameterized_gate_spec(name).is_some()
 }
 
 #[derive(Clone)]
@@ -861,39 +912,56 @@ impl<'a> QasmParser<'a> {
         params: &[f64],
         indices: &[usize],
     ) -> Result<(), QasmError> {
-        let required_params = match name {
-            "rx" | "Rx" | "ry" | "Ry" | "rz" | "Rz" | "rzz" | "RZZ" | "u1" | "U1" => 1,
-            "u2" | "U2" => 2,
-            "u3" | "U3" => 3,
-            _ => {
-                // Non-parameterized gate — just apply it
-                return self.apply_builtin_gate_on_qubits(name, indices);
-            }
+        let Some(spec) = parameterized_gate_spec(name) else {
+            // Non-parameterized gate — just apply it.
+            return self.apply_builtin_gate_on_qubits(name, indices);
         };
-        if params.len() != required_params {
+        if params.len() != spec.params {
             return Err(QasmError::new(
                 self.position,
                 format!(
-                    "gate '{name}' expects {required_params} parameter(s) but got {}",
+                    "gate '{name}' expects {} parameter(s) but got {}",
+                    spec.params,
                     params.len()
                 ),
             ));
         }
-        let required_qubits = if matches!(name, "rzz" | "RZZ") { 2 } else { 1 };
-        if indices.len() != required_qubits {
+        if indices.len() != spec.qubits {
             return Err(QasmError::new(
                 self.position,
                 format!(
-                    "gate '{name}' expects {required_qubits} qubit argument(s) but got {}",
+                    "gate '{name}' expects {} qubit argument(s) but got {}",
+                    spec.qubits,
                     indices.len()
                 ),
             ));
         }
-        if required_qubits == 2 && indices[0] == indices[1] {
-            return Err(QasmError::new(
-                self.position,
-                format!("gate '{name}' requires distinct qubit arguments"),
-            ));
+        if spec.distinct {
+            let mut seen = std::collections::HashSet::with_capacity(indices.len());
+            if let Some(repeated) = indices.iter().copied().find(|qubit| !seen.insert(*qubit)) {
+                return Err(QasmError::new(
+                    self.position,
+                    format!(
+                        "gate '{name}' requires distinct qubit arguments; qubit {repeated} is repeated"
+                    ),
+                ));
+            }
+        }
+        if let Some(family) = spec.family {
+            let operations = match family {
+                FieldGateFamily::Bogoliubov => {
+                    crate::field_gates::bogoliubov_decomposition(params[0], indices[0], indices[1])
+                }
+                FieldGateFamily::Hopping => {
+                    crate::field_gates::hopping_decomposition(params[0], indices[0], indices[1])
+                }
+                FieldGateFamily::Pairing => {
+                    crate::field_gates::pairing_decomposition(params[0], indices[0], indices[1])
+                }
+            }
+            .map_err(|error| QasmError::new(self.position, error.to_string()))?;
+            self.circuit.operations.extend(operations);
+            return Ok(());
         }
         match name {
             "rx" | "Rx" => {
