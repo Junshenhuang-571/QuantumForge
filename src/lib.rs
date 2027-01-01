@@ -465,6 +465,9 @@ pub mod algorithms;
 pub mod algorithms_templates;
 /// Typed OpenQASM-to-IR compilation pipeline.
 pub mod compiler;
+/// GPU-accelerated circuit optimizer pass (requires the `gpu` feature).
+#[cfg(feature = "gpu")]
+pub mod gpu_optimizer;
 pub mod gradients;
 pub mod hardware;
 /// State-preparation isometries and their Ry/Rz/CNOT decomposition.
@@ -472,6 +475,8 @@ pub mod isometry;
 /// Small dense complex linear algebra used by the synthesis passes.
 pub mod linalg;
 pub mod optimizer;
+/// Parity-Fourier Interference Classifier experiment.
+pub mod pfic;
 #[cfg(feature = "pyo3")]
 pub mod python;
 pub mod qaoa_transfer;

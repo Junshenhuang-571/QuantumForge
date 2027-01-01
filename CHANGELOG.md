@@ -24,6 +24,33 @@
   resynthesis passes before commutation and again after its commute/cancel
   step.
 
+- **GPU-accelerated optimizer pass.** With the `gpu` feature,
+  `optimizer::optimize_circuit` runs the GPU commutation-cancellation pass
+  automatically after its CPU passes when `commute_gates` and `cancel_inverses`
+  are enabled, and keeps the CPU result if the GPU pass cannot run. The CPU
+  path is unchanged when the feature is off.
+  `gpu_optimizer::optimize_circuit_gpu` and
+  `gpu_optimizer::gpu_commutation_cancellation` expose the pass directly and
+  report GPU errors and extra GPU statistics. A CUDA kernel scans all
+  operations in parallel and the host removes non-overlapping pairs. The pass
+  preserves the unitary and treats measurements, channels, classical
+  conditions, and isometries as barriers. This feature is not compiled by CI.
+- **Toffoli expression spellings.** `parse_circuit` now accepts
+  `Toffoli[a,b,t]` and `CCX[a,b,t]` in addition to the existing
+  `Circuit::toffoli`, `ccz`, `fredkin`, and QASM `ccx`/`toffoli` paths.
+- **PFIC quantum-AI prototype and benchmark.** `pfic` implements the
+  Parity-Fourier Interference Classifier: a fixed binary interference
+  circuit, Walsh-Hadamard parity features, and one regularized linear solve. `examples/bench_quantum_ai.rs` compares it with classical
+  parity ridge, random Fourier features plus logistic regression, and a small
+  MLP. The measured artifact is `docs/artifacts/quantum-ai-benchmark.json` and
+  the report is `docs/quantum-ai-benchmark.md`. The classical parity ridge
+  baseline reaches the same accuracy much faster, so the speed result is
+  negative.
+- **Trainable quantum-AI framework designs.**
+  `docs/research/trainable-quantum-ai-frameworks.md` proposes four frameworks
+  that are not quantum copies of classical layers and states the benchmark
+  contract for testing any speed claim.
+
 ## [0.3.2] - 2026-12-26
 
 ### Added

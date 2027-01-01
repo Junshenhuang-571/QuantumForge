@@ -30,6 +30,8 @@ Start here. Everything is either rendered from the source (rustdoc, on
 | run a reproducible quantum-kernel experiment | [Quantum kernel learning](wiki/Quantum-Kernels.md) and the [design comparison](research/qml-kernel-design.md) |
 | turn a time series into fixed quantum features | [Quantum reservoir computing](wiki/Quantum-Reservoir.md) and the [design comparison](research/qrc-design.md) |
 | reproduce a QML comparison against classical baselines | [QML benchmark](qml-benchmark.md) and the [advanced design note](research/qml-advanced-design.md) |
+| review candidate trainable quantum-AI designs | [Trainable quantum-AI frameworks](research/trainable-quantum-ai-frameworks.md) |
+| inspect the PFIC quantum-AI benchmark and negative speed result | [PFIC benchmark](quantum-ai-benchmark.md) |
 | read the primary-source research behind PDE and chemistry feasibility | [Research notes](research/) |
 | cut a release | [Release checklist](releasing.md) |
 
@@ -57,6 +59,8 @@ Start here. Everything is either rendered from the source (rustdoc, on
 - [State-preparation isometry](wiki/State-Preparation.md) — the `Prepare` node, its multiplexed Ry/Rz lowering, the measured CNOT cost, and the global-phase caveat
 - [MPS reservoir design](research/mps-reservoir-design.md) — wider registers without expanding the full state vector
 - [QML benchmark](qml-benchmark.md) — measured exact/sampled kernel and reservoir results against classical baselines
+- [Trainable quantum-AI frameworks](research/trainable-quantum-ai-frameworks.md) — four candidate designs, their training rules, and the benchmark contract; PFIC is implemented, the other three are designs
+- [PFIC benchmark](quantum-ai-benchmark.md) — measured held-out accuracy, parameter count, and wall time against classical baselines; the classical parity baseline wins on speed
 - [Three-month roadmap](roadmap.md) — the scoped focus for funding and contributor onboarding
 - [Good first issues](good-first-issues.md) — six ready-to-open tasks for outside contributors
 - [QC-Devs integration proposal](qcdevs-integration-proposal.md) — the named ecosystem integration we want

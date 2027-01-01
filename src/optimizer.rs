@@ -728,7 +728,26 @@ pub fn adaptive_optimize_circuit(
 }
 
 /// Optimize a circuit in-place, returning statistics.
+///
+/// With the `gpu` feature, and when `config.commute_gates` and
+/// `config.cancel_inverses` are both true, the GPU commutation-cancellation
+/// pass runs automatically after the CPU passes. If the GPU pass cannot run
+/// (for example, no NVIDIA driver), the CPU result is kept. Call
+/// [`crate::gpu_optimizer::optimize_circuit_gpu`] to get the GPU errors and
+/// extra GPU statistics. Without the `gpu` feature this function uses the CPU
+/// path only.
 pub fn optimize_circuit(circuit: &mut Circuit, config: &OptimizeConfig) -> OptimizeResult {
+    let optimization = optimize_circuit_cpu(circuit, config);
+    #[cfg(feature = "gpu")]
+    let optimization = crate::gpu_optimizer::apply_gpu_pass(circuit, config, optimization);
+    optimization
+}
+
+/// CPU-only optimizer pipeline used by [`optimize_circuit`] and the GPU pass.
+pub(crate) fn optimize_circuit_cpu(
+    circuit: &mut Circuit,
+    config: &OptimizeConfig,
+) -> OptimizeResult {
     let orig_2q = count_two_qubit(circuit);
     let orig_depth = circuit_depth(circuit);
     let mut result = OptimizeResult {

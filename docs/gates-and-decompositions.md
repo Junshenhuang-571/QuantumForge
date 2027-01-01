@@ -66,6 +66,8 @@ exact gate decompositions directly.
 
 - **Toffoli / CCX:** `H`, `T`, `Tdg`, and six CNOTs, 15 operations in the
   implementation's execution order. Operands must be three distinct qubits.
+  The expression parser accepts `Toffoli[a,b,t]` and `CCX[a,b,t]`, and OpenQASM
+  accepts `ccx` and `toffoli`; all lower to the same decomposition.
 - **CCZ:** conjugate the Toffoli target by H. This has 17 operations and
   negates the amplitude of `|111>` only.
 - **Fredkin / controlled-SWAP:** CNOT, Toffoli, CNOT (17 operations with the

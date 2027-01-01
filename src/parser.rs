@@ -89,9 +89,9 @@ pub fn parse_scalar_expr(source: &str) -> Result<ScalarExpr, ParseError> {
 /// `Circuit[H[0], CNOT[0,1], Measure[0,0]]`.
 ///
 /// Supported heads are `I`, `X`, `Y`, `Z`, `H`, `Identity`, `Rx`, `Ry`, `Rz`,
-/// `CNOT`, `CZ`, `SWAP`, `Measure`, `IfBit`, `Depolarize`, `AmplitudeDamping`,
-/// and `PhaseDamping`. Rotation angles and channel probabilities accept scalar
-/// expressions that evaluate to finite real values.
+/// `CNOT`, `CZ`, `SWAP`, `Toffoli`, `CCX`, `Measure`, `IfBit`, `Depolarize`,
+/// `AmplitudeDamping`, and `PhaseDamping`. Rotation angles and channel
+/// probabilities accept scalar expressions that evaluate to finite real values.
 pub fn parse_circuit(source: &str) -> Result<Circuit, ParseError> {
     let tokens = tokenize(source)?;
     let mut parser = CircuitParser {
@@ -207,6 +207,17 @@ impl CircuitParser<'_> {
                     "CZ" => circuit.cz(first, second),
                     _ => circuit.swap(first, second),
                 }
+            }
+            "Toffoli" | "CCX" => {
+                let control_a = self.read_index()?;
+                self.comma()?;
+                let control_b = self.read_index()?;
+                self.comma()?;
+                let target = self.read_index()?;
+                self.close_operation()?;
+                circuit
+                    .toffoli(control_a, control_b, target)
+                    .map_err(|error| ParseError::new(head.offset, error.to_string()))?;
             }
             // `CPS[angle, control, target]` — the Chiral Phase Shift.
             "CPS" | "ChiralPhase" => {

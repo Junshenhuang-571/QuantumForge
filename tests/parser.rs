@@ -1,7 +1,7 @@
 use quantumforge::Complex64;
 use quantumforge::analytic::{ExactComplex, Rational, ScalarExpr, Simplifier};
 use quantumforge::parser::{parse_circuit, parse_scalar_expr};
-use quantumforge::{DensityMatrix, NoiseChannel, StateVector};
+use quantumforge::{Circuit, DensityMatrix, NoiseChannel, StateVector};
 use std::collections::HashMap;
 
 #[test]
@@ -127,4 +127,18 @@ fn deeply_nested_expression_is_rejected_not_crashing() {
         parse_scalar_expr(&ok).is_ok(),
         "50-deep nesting should parse"
     );
+}
+
+#[test]
+fn parser_accepts_toffoli_and_ccx_spellings() {
+    let mut reference = Circuit::new();
+    reference.toffoli(0, 1, 2).unwrap();
+    for name in ["Toffoli", "CCX"] {
+        let source = format!("Circuit[{name}[0,1,2]]");
+        let parsed = parse_circuit(&source).expect("Toffoli spelling must parse");
+        assert_eq!(parsed.operations(), reference.operations());
+        assert_eq!(parsed.operations().len(), 15);
+    }
+    assert!(parse_circuit("Circuit[Toffoli[0,1,1]]").is_err());
+    assert!(parse_circuit("Circuit[CCX[0,1]]").is_err());
 }

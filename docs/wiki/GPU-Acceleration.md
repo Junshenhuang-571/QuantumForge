@@ -4,7 +4,7 @@
 
 | Flag | Backend | Use Case | Compiled in CI |
 |------|---------|----------|----------------|
-| `--features gpu` | cudarc (CUDA 12) | Sparse Lanczos, batched circuits | **no** |
+| `--features gpu` | cudarc (CUDA 12) | Sparse Lanczos, batched circuits, GPU optimizer | **no** |
 | `--features cuda` | Native CUDA driver | Batched circuit execution | **no** |
 
 **Neither CUDA feature is covered by CI.** cudarc's build script probes for
@@ -37,6 +37,22 @@ tested without a GPU.
 ### 3. GPU QNN Training
 - `qnn ... gpu` command in REPL
 - Batched Ry rotations on CUDA
+
+### 4. Circuit Optimization
+- With the `gpu` feature, `optimizer::optimize_circuit` runs the GPU
+  commutation-cancellation pass automatically after its CPU passes when both
+  `commute_gates` and `cancel_inverses` are enabled. If the GPU pass cannot
+  run, the CPU result is kept. When the feature is off, the CPU path is
+  unchanged.
+- `gpu_optimizer::optimize_circuit_gpu(&mut circuit, &OptimizeConfig::all())` runs
+  the same pipeline but reports GPU errors and returns the extra GPU statistics
+  (`gpu_cancellations`, `gpu_rounds`).
+- One CUDA thread per operation looks ahead in a bounded window for an inverse
+  partner that the operation can commute past. The host keeps a non-overlapping
+  set of pairs and removes both operations of each pair.
+- Measurements, channels, classical conditions, and isometries are barriers.
+- Requires the `gpu` feature and is not covered by CI; verify it locally with
+  `cargo test --features gpu --test gpu_optimizer`.
 
 ## VRAM Scaling
 
