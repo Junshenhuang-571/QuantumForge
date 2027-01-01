@@ -362,10 +362,8 @@ fn touched_qubits(operations: &[CircuitOp]) -> Vec<usize> {
                     }
                 }
             }
-            CircuitOp::SingleQubit { target, .. } => {
-                if !qubits.contains(target) {
-                    qubits.push(*target);
-                }
+            CircuitOp::SingleQubit { target, .. } if !qubits.contains(target) => {
+                qubits.push(*target);
             }
             _ => {}
         }
