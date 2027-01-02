@@ -1,0 +1,59 @@
+{
+  "caveat": "Synthetic binary distribution. Lower held-out NLL is better. Wall time includes training and held-out scoring. The tensor-network model is simulated exactly on the CPU; this is not a quantum-hardware speedup.",
+  "config": {
+    "bigram_laplace_alpha": 1.0,
+    "bits": 8,
+    "l2": 0.0001,
+    "mlp_epochs": 1000,
+    "mlp_hidden_units": 8,
+    "mlp_learning_rate": 0.5,
+    "rbm_epochs": 200,
+    "rbm_hidden_units": 4,
+    "rbm_learning_rate": 0.1,
+    "repeats": 5,
+    "sttbm_bond_dim": 2,
+    "sttbm_regularization": 1e-6,
+    "sttbm_smoothing": 0.05,
+    "sttbm_sweeps": 6
+  },
+  "crate_version": "0.3.2",
+  "dataset": {
+    "beta": 1.0,
+    "description": "Periodic 8-bit ring with p(x) proportional to exp(beta * sum_i s_i s_{i+1}), where s_i = 2 x_i - 1. Sampled with a fixed seed.",
+    "name": "eight-bit Ising ring",
+    "seed": 2027,
+    "test_samples": 1024,
+    "train_samples": 1024
+  },
+  "reference": {
+    "exact_generation_nll_nats": 2.528899352006195,
+    "uniform_nll_nats": 5.545177444479562
+  },
+  "results": [
+    {
+      "held_out_nll_nats": 2.8200663654140707,
+      "model": "sttbm-mps",
+      "parameter_count": 112,
+      "wall_time_ms": 1.1031000000000002
+    },
+    {
+      "held_out_nll_nats": 2.754149420097769,
+      "model": "classical-bigram",
+      "parameter_count": 15,
+      "wall_time_ms": 0.0422
+    },
+    {
+      "held_out_nll_nats": 4.836886849960771,
+      "model": "classical-rbm",
+      "parameter_count": 44,
+      "wall_time_ms": 25.5731
+    },
+    {
+      "held_out_nll_nats": 2.5932152153480863,
+      "model": "classical-mlp-energy",
+      "parameter_count": 81,
+      "wall_time_ms": 131.4074
+    }
+  ],
+  "schema_version": 1
+}

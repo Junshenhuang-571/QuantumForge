@@ -1,0 +1,57 @@
+{
+  "caveat": "Synthetic NARMA-5 series. Lower held-out RMSE is better. Wall time includes training and held-out scoring. Simulated quantum trajectories are not quantum-hardware speedups.",
+  "config": {
+    "esn_input_scale": 5.0,
+    "esn_leak": 0.5,
+    "esn_nodes": 16,
+    "esn_spectral_radius": 0.9,
+    "mfel_feedback_decay": 0.9,
+    "mfel_feedback_learning_rate": 0.01,
+    "mfel_input_scale": 5.0,
+    "mfel_layers": 2,
+    "mfel_qubits": 4,
+    "mfel_shots": 16,
+    "qrc_input_scale": 5.0,
+    "qrc_layers": 2,
+    "qrc_quadratic_features": true,
+    "qrc_qubits": 4,
+    "readout_forgetting": 1.0,
+    "readout_regularization": 0.001,
+    "repeats": 5,
+    "washout": 20
+  },
+  "crate_version": "0.3.2",
+  "dataset": {
+    "burn_in": 100,
+    "description": "y_t = 0.3 y_{t-1} + 0.05 y_{t-1} sum_{i=1..5} y_{t-i} + 1.5 u_{t-5} u_t + 0.1, with u_t uniform in [0, 0.2]. Burn-in 100 steps, then 400 train and 100 test steps.",
+    "input_limit": 0.2,
+    "name": "NARMA-5",
+    "seed": 2027,
+    "test_steps": 100,
+    "train_steps": 400
+  },
+  "reference": {
+    "train_mean_baseline_rmse": 0.016574158989443886
+  },
+  "results": [
+    {
+      "held_out_rmse": 0.01653107110873021,
+      "model": "mfel-quantum",
+      "parameter_count": 21,
+      "wall_time_ms": 6.5586
+    },
+    {
+      "held_out_rmse": 0.008690419084570265,
+      "model": "classical-esn",
+      "parameter_count": 17,
+      "wall_time_ms": 0.3508
+    },
+    {
+      "held_out_rmse": 0.01669665698719216,
+      "model": "fixed-qrc-ridge",
+      "parameter_count": 11,
+      "wall_time_ms": 0.9629000000000001
+    }
+  ],
+  "schema_version": 1
+}

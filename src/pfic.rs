@@ -15,7 +15,7 @@
 //! continuous-feature model and not a claim of quantum advantage. The cost of
 //! exact state-vector simulation grows as `2^m`.
 
-use crate::{Circuit, Gate, StateVector};
+use crate::{Gate, StateVector};
 use std::error::Error;
 use std::fmt;
 
@@ -148,30 +148,39 @@ fn features_with_angles(input: &[u8], phase_angles: &[f64]) -> Result<Vec<f64>, 
         ));
     }
     let qubits = input.len();
-    let mut circuit = Circuit::new();
-    for qubit in 0..qubits {
-        circuit.push(Gate::H, qubit);
-    }
-    for (qubit, &bit) in input.iter().enumerate() {
-        if bit == 1 {
-            circuit.push(Gate::Rz(std::f64::consts::PI), qubit);
+    let simulation = || -> Result<Vec<f64>, PficError> {
+        let mut state =
+            StateVector::zero(qubits).map_err(|error| PficError::Simulation(error.to_string()))?;
+        for qubit in 0..qubits {
+            state
+                .apply(Gate::H, qubit)
+                .map_err(|error| PficError::Simulation(error.to_string()))?;
         }
-    }
-    for qubit in 0..qubits.saturating_sub(1) {
-        circuit.cnot(qubit, qubit + 1);
-    }
-    for (qubit, &angle) in phase_angles.iter().enumerate() {
-        circuit.push(Gate::Rz(angle), qubit);
-    }
-    for qubit in 0..qubits {
-        circuit.push(Gate::H, qubit);
-    }
-    let initial =
-        StateVector::zero(qubits).map_err(|error| PficError::Simulation(error.to_string()))?;
-    let state = circuit
-        .run(initial)
-        .map_err(|error| PficError::Simulation(error.to_string()))?;
-    let mut features = state.probabilities();
+        for (qubit, &bit) in input.iter().enumerate() {
+            if bit == 1 {
+                state
+                    .apply(Gate::Rz(std::f64::consts::PI), qubit)
+                    .map_err(|error| PficError::Simulation(error.to_string()))?;
+            }
+        }
+        for qubit in 0..qubits.saturating_sub(1) {
+            state
+                .apply_cnot(qubit, qubit + 1)
+                .map_err(|error| PficError::Simulation(error.to_string()))?;
+        }
+        for (qubit, &angle) in phase_angles.iter().enumerate() {
+            state
+                .apply(Gate::Rz(angle), qubit)
+                .map_err(|error| PficError::Simulation(error.to_string()))?;
+        }
+        for qubit in 0..qubits {
+            state
+                .apply(Gate::H, qubit)
+                .map_err(|error| PficError::Simulation(error.to_string()))?;
+        }
+        Ok(state.probabilities())
+    };
+    let mut features = simulation()?;
     walsh_hadamard(&mut features);
     Ok(features)
 }
@@ -236,6 +245,16 @@ impl ParityFourierClassifier {
             .iter()
             .map(|input| features_with_angles(input, &phase_angles))
             .collect::<Result<Vec<_>, _>>()?;
+        Self::fit_from_rows(&rows, labels, regularization, parity_masks, phase_angles)
+    }
+
+    fn fit_from_rows(
+        rows: &[Vec<f64>],
+        labels: &[i8],
+        regularization: f64,
+        parity_masks: &[usize],
+        phase_angles: Vec<f64>,
+    ) -> Result<Self, PficError> {
         let features = parity_masks.len();
         let mut gram = vec![vec![0.0f64; features]; features];
         let mut rhs = vec![0.0f64; features];
@@ -283,5 +302,63 @@ impl ParityFourierClassifier {
     /// Number of trained weights, one per selected parity term.
     pub fn parameter_count(&self) -> usize {
         self.weights.len()
+    }
+}
+
+#[cfg(feature = "gpu")]
+impl ParityFourierClassifier {
+    /// Fit the classifier using GPU-simulated parity features.
+    ///
+    /// This is the GPU counterpart of [`Self::fit_with_masks`]. The fixed
+    /// circuit runs for all training rows in parallel on the GPU, then the
+    /// same regularized linear solve runs on the host. Input rows must have
+    /// width `1..=11`.
+    pub fn fit_with_masks_gpu(
+        inputs: &[Vec<u8>],
+        labels: &[i8],
+        regularization: f64,
+        parity_masks: &[usize],
+    ) -> Result<Self, PficError> {
+        let width = validate_training(inputs, labels, regularization)?;
+        let limit = 1usize.checked_shl(width as u32).ok_or_else(|| {
+            PficError::InvalidDataset("input width is too large for the parity lift".to_owned())
+        })?;
+        if parity_masks.is_empty() {
+            return Err(PficError::InvalidDataset(
+                "at least one parity mask is required".to_owned(),
+            ));
+        }
+        for (index, &mask) in parity_masks.iter().enumerate() {
+            if mask >= limit {
+                return Err(PficError::InvalidDataset(
+                    "parity mask is outside the feature range".to_owned(),
+                ));
+            }
+            if parity_masks[..index].contains(&mask) {
+                return Err(PficError::InvalidDataset(
+                    "parity masks must be distinct".to_owned(),
+                ));
+            }
+        }
+        let phase_angles = default_phase_angles(width);
+        let rows = crate::gpu_ai::pfic_parity_features(inputs, &phase_angles)
+            .map_err(|error| PficError::Simulation(error.to_string()))?;
+        Self::fit_from_rows(&rows, labels, regularization, parity_masks, phase_angles)
+    }
+
+    /// Return class scores for a batch of rows using one GPU launch.
+    pub fn decision_functions_gpu(&self, inputs: &[Vec<u8>]) -> Result<Vec<f64>, PficError> {
+        let rows = crate::gpu_ai::pfic_parity_features(inputs, &self.phase_angles)
+            .map_err(|error| PficError::Simulation(error.to_string()))?;
+        Ok(rows
+            .iter()
+            .map(|row| {
+                self.parity_masks
+                    .iter()
+                    .zip(&self.weights)
+                    .map(|(&mask, weight)| row[mask] * weight)
+                    .sum()
+            })
+            .collect())
     }
 }

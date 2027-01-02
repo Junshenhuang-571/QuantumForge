@@ -1,8 +1,14 @@
 # Trainable quantum-AI framework designs
 
 **Status:** PFIC is implemented in `src/pfic.rs` and benchmarked in
-[`docs/quantum-ai-benchmark.md`](../quantum-ai-benchmark.md). The other three
-designs remain design notes only.
+[`docs/quantum-ai-benchmark.md`](../quantum-ai-benchmark.md). MFEL is
+implemented in `src/mfel.rs` and benchmarked in
+[`docs/mfel-benchmark.md`](../mfel-benchmark.md). STTBM is implemented in
+`src/sttbm.rs` and benchmarked in
+[`docs/sttbm-benchmark.md`](../sttbm-benchmark.md). GPU kernels for all three
+and the faster CPU paths, limits, and measured crossovers are in
+[`docs/quantum-ai-gpu.md`](../quantum-ai-gpu.md). SSAM remains a design note
+only.
 
 This note designs four trainable frameworks that are **not** quantum copies of
 classical neural-network layers. None of them is faster than a classical
@@ -83,6 +89,14 @@ Report RMSE or accuracy against training wall time, memory, and shots.
 **Risk.** Shot noise and feedback latency limit accuracy. Classical simulation
 still costs `2^n` amplitudes per step.
 
+**First benchmark.** `src/mfel.rs` implements the register, measurement
+feedback through eligibility-trace gain updates, and an online RLS readout.
+The artifact is `docs/artifacts/mfel-benchmark.json` and the report is
+`docs/mfel-benchmark.md`. The classical echo-state network wins clearly on both
+held-out RMSE and wall time, so the speed result is negative. The fixed `qrc`
+reservoir with offline ridge readout is also worse than the train-mean
+baseline on this task.
+
 ## 3. Spectrum-Shaped Associative Memory (SSAM)
 
 **What it trains.** A few-body Pauli Hamiltonian `H(w) = sum_k w_k P_k` on `n`
@@ -138,13 +152,46 @@ held-out log-likelihood against wall-clock training time.
 **Risk.** Bond dimension caps expressivity; highly entropic distributions need
 large `chi` and lose the cost benefit.
 
+**First benchmark.** `src/sttbm.rs` implements local two-site sweeps with a
+regularized least-squares fit of the smoothed square-root amplitudes and SVD
+truncation. The artifact is `docs/artifacts/sttbm-benchmark.json` and the
+report is `docs/sttbm-benchmark.md`. The classical bigram baseline wins on both
+held-out NLL and wall time, so the speed result is negative.
+
+## GPU acceleration, faster algorithms, and limits
+
+All three implemented frameworks have optional GPU kernels in `src/gpu_ai.rs`
+(`gpu` feature): a batched state-vector kernel for PFIC, per-state MPS
+contraction and sweep-training kernels for STTBM, and a shared-memory kernel
+with one block per shot for MFEL that keeps shot states resident across time
+steps. The CPU paths were also rewritten to avoid per-gate state clones,
+per-shot circuit builds, and per-state environment recomputation. On the small
+benchmarks the CPU paths became about 10x to 136x faster with the same held-out
+scores. At larger sizes the GPU beats the optimized CPU: PFIC at 10 qubits over
+512 rows and MFEL at 8 qubits and 64 shots. At the small benchmark sizes the
+GPU is slower because launch and transfer overhead exceeds the tiny state work.
+STTBM training is a negative result: the GPU sweep trainer (`fit_gpu`) computes
+the local normal equations on device, but the CPU path still wins on full fit
+plus scoring at every tested size from 8 to 20 sites, with the same held-out
+NLL.
+
+The limits did not change with the GPU: state cost still grows as `2^n` (or
+`shots * 2^n` for MFEL), the kernels have size caps (PFIC 11 qubits, MFEL 10
+qubits, STTBM bond 32 and 22 sites, and a 256 two-site dimension for STTBM
+training), PFIC's linear solve, MFEL's online updates, and STTBM's small ridge
+solve and SVD split stay on the host, and the classical baselines still win on
+the tested tasks. Details and measured tables are in
+[`docs/quantum-ai-gpu.md`](../quantum-ai-gpu.md).
+
 ## Next implementation step
 
 Each design maps to existing building blocks: PFIC to `resynthesis` and `qml`;
 MFEL to `qrc` and `qml`; SSAM to `analytic::PauliSum` and `tensor_network`;
-STTBM to `tensor_network::MPS`. PFIC now has a small deterministic prototype
-(`src/pfic.rs`) and a baseline table (`docs/quantum-ai-benchmark.md`); its
-measured result is negative on speed because a classical parity-feature ridge
-baseline reaches the same accuracy much faster. The next step for the remaining
-designs is a small prototype and a table that reports negative results,
-following the existing `docs/qml-benchmark.md` format.
+STTBM to `tensor_network::MPS`. PFIC, MFEL, and STTBM now have small
+deterministic prototypes (`src/pfic.rs`, `src/mfel.rs`, `src/sttbm.rs`) and
+baseline tables (`docs/quantum-ai-benchmark.md`, `docs/mfel-benchmark.md`,
+`docs/sttbm-benchmark.md`). All measured results are negative on speed:
+classical parity ridge, echo-state, and bigram baselines reach equal or better
+held-out scores much faster. The next step for the remaining design is a small
+prototype and a table that reports negative results, following the existing
+`docs/qml-benchmark.md` format.

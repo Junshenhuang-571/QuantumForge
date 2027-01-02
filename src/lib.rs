@@ -465,6 +465,9 @@ pub mod algorithms;
 pub mod algorithms_templates;
 /// Typed OpenQASM-to-IR compilation pipeline.
 pub mod compiler;
+/// GPU-accelerated kernels for the quantum-AI frameworks (requires the `gpu` feature).
+#[cfg(feature = "gpu")]
+pub mod gpu_ai;
 /// GPU-accelerated circuit optimizer pass (requires the `gpu` feature).
 #[cfg(feature = "gpu")]
 pub mod gpu_optimizer;
@@ -474,6 +477,8 @@ pub mod hardware;
 pub mod isometry;
 /// Small dense complex linear algebra used by the synthesis passes.
 pub mod linalg;
+/// Measurement-Feedback Echo Learner experiment.
+pub mod mfel;
 pub mod optimizer;
 /// Parity-Fourier Interference Classifier experiment.
 pub mod pfic;
@@ -498,6 +503,8 @@ pub mod resynthesis;
 pub mod serialize;
 pub mod simulation_plan;
 pub mod stabilizer;
+/// Sweep-Trained Tensor-Train Born Machine experiment.
+pub mod sttbm;
 pub mod subscore;
 /// Device-neutral topology validation and two-qubit-basis lowering.
 pub mod target;
@@ -1106,36 +1113,29 @@ impl StateVector {
         let (m00, m01, m10, m11) = gate.matrix();
         let mask = 1usize << qubit;
         let n = self.amplitudes.len();
-        // Process in parallel if rayon is available
+        let step = mask << 1;
+        // Apply in place on disjoint amplitude pairs. This avoids copying the
+        // full state before every gate.
+        let apply_block = |block: &mut [Complex64]| {
+            for offset in 0..mask {
+                let a0 = block[offset];
+                let a1 = block[offset + mask];
+                block[offset] = m00 * a0 + m01 * a1;
+                block[offset + mask] = m10 * a0 + m11 * a1;
+            }
+        };
         #[cfg(feature = "rayon")]
         {
-            use rayon::prelude::*;
-            // Read old values first
-            let old: Vec<Complex64> = self.amplitudes.clone();
-            let new: Vec<Complex64> = (0..n)
-                .into_par_iter()
-                .map(|idx| {
-                    if idx & mask == 0 {
-                        m00 * old[idx] + m01 * old[idx | mask]
-                    } else {
-                        m10 * old[idx & !mask] + m11 * old[idx]
-                    }
-                })
-                .collect();
-            self.amplitudes = new;
+            if n >= 8192 {
+                use rayon::prelude::*;
+                self.amplitudes.par_chunks_mut(step).for_each(apply_block);
+            } else {
+                self.amplitudes.chunks_mut(step).for_each(apply_block);
+            }
         }
         #[cfg(not(feature = "rayon"))]
         {
-            for base in 0..n {
-                if base & mask == 0 {
-                    let i0 = base;
-                    let i1 = base | mask;
-                    let a0 = self.amplitudes[i0];
-                    let a1 = self.amplitudes[i1];
-                    self.amplitudes[i0] = m00 * a0 + m01 * a1;
-                    self.amplitudes[i1] = m10 * a0 + m11 * a1;
-                }
-            }
+            self.amplitudes.chunks_mut(step).for_each(apply_block);
         }
         Ok(())
     }
@@ -1145,18 +1145,10 @@ impl StateVector {
         self.check_pair(control, target)?;
         let control_mask = 1usize << control;
         let target_mask = 1usize << target;
-        let free_qubits: Vec<usize> = (0..self.qubits)
-            .filter(|&q| q != control && q != target)
-            .collect();
-        let n_free = free_qubits.len();
-        for free_val in 0..(1usize << n_free) {
-            let mut base = control_mask; // control=1, target=0
-            for (i, &q) in free_qubits.iter().enumerate() {
-                if free_val & (1 << i) != 0 {
-                    base |= 1 << q;
-                }
+        for index in 0..self.amplitudes.len() {
+            if index & control_mask != 0 && index & target_mask == 0 {
+                self.amplitudes.swap(index, index | target_mask);
             }
-            self.amplitudes.swap(base, base | target_mask);
         }
         Ok(())
     }
@@ -1166,18 +1158,10 @@ impl StateVector {
         self.check_pair(first, second)?;
         let first_mask = 1usize << first;
         let second_mask = 1usize << second;
-        let free_qubits: Vec<usize> = (0..self.qubits)
-            .filter(|&q| q != first && q != second)
-            .collect();
-        let n_free = free_qubits.len();
-        for free_val in 0..(1usize << n_free) {
-            let mut idx = first_mask | second_mask;
-            for (i, &q) in free_qubits.iter().enumerate() {
-                if free_val & (1 << i) != 0 {
-                    idx |= 1 << q;
-                }
+        for index in 0..self.amplitudes.len() {
+            if index & first_mask != 0 && index & second_mask != 0 {
+                self.amplitudes[index] = self.amplitudes[index] * -1.0;
             }
-            self.amplitudes[idx] = self.amplitudes[idx] * -1.0;
         }
         Ok(())
     }
@@ -1187,18 +1171,11 @@ impl StateVector {
         self.check_pair(first, second)?;
         let first_mask = 1usize << first;
         let second_mask = 1usize << second;
-        let free_qubits: Vec<usize> = (0..self.qubits)
-            .filter(|&q| q != first && q != second)
-            .collect();
-        let n_free = free_qubits.len();
-        for free_val in 0..(1usize << n_free) {
-            let mut idx = second_mask; // first=0, second=1
-            for (i, &q) in free_qubits.iter().enumerate() {
-                if free_val & (1 << i) != 0 {
-                    idx |= 1 << q;
-                }
+        for index in 0..self.amplitudes.len() {
+            if index & first_mask == 0 && index & second_mask != 0 {
+                self.amplitudes
+                    .swap(index, index ^ first_mask ^ second_mask);
             }
-            self.amplitudes.swap(idx, idx ^ first_mask ^ second_mask);
         }
         Ok(())
     }

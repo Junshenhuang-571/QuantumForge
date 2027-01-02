@@ -4,6 +4,39 @@
 
 ### Added
 
+- **GPU quantum-AI kernels, faster CPU paths, and limits report.** `gpu_ai`
+  (with the `gpu` feature) adds CUDA kernels for PFIC batch features, STTBM
+  distribution scoring and sweep training (`fit_gpu`), and MFEL steps with
+  device-resident shot states. `examples/bench_quantum_ai_gpu.rs` measures CPU
+  versus GPU at the benchmark sizes and at larger crossover sizes; the report is
+  `docs/quantum-ai-gpu.md` and the artifact is
+  `docs/artifacts/quantum-ai-gpu-benchmark.json`. `StateVector` single-qubit
+  and two-qubit gates now update amplitudes in place, MFEL applies gates
+  directly to each shot state, and STTBM uses prefix amplitude tables,
+  transfer-matrix normalization, and per-sweep environment tables. The small
+  benchmarks became about 10x to 136x faster with unchanged scores; the GPU is
+  slower at those small sizes and faster at 10-qubit PFIC and 8-qubit/64-shot
+  MFEL. STTBM training is a negative result: the GPU sweep trainer matches the
+  CPU scores, but the CPU fit plus scoring is faster at every tested size from
+  8 to 20 sites.
+- **MFEL quantum-AI prototype and benchmark.** `mfel` implements the
+  Measurement-Feedback Echo Learner: a fixed qubit register with per-step
+  measurement feedback through trainable feedback gains, averaged shot
+  features, and an online recursive-least-squares readout. Feedback gains use
+  an eligibility-trace update. `examples/bench_quantum_ai_mfel.rs` compares it
+  with a classical echo-state network and a fixed `qrc` reservoir on NARMA-5.
+  The measured artifact is `docs/artifacts/mfel-benchmark.json` and the report
+  is `docs/mfel-benchmark.md`. The classical echo-state network wins on both
+  held-out RMSE and wall time, so the speed result is negative.
+- **STTBM quantum-AI prototype and benchmark.** `sttbm` implements the
+  Sweep-Trained Tensor-Train Born Machine: an MPS whose distribution is
+  `p(x) = |psi(x)|^2 / Z`, trained by local two-site sweeps with regularized
+  least-squares updates, SVD splitting, and bond-dimension truncation.
+  `examples/bench_quantum_ai_sttbm.rs` compares it with a classical bigram, an
+  RBM, and an MLP energy model on an 8-bit Ising ring. The measured artifact is
+  `docs/artifacts/sttbm-benchmark.json` and the report is
+  `docs/sttbm-benchmark.md`. The classical bigram baseline reaches a slightly
+  better held-out NLL much faster, so the speed result is negative.
 - **Pauli-rotation gates.** `field_gates` adds `pauli_rotation`, `bogoliubov`,
   `hopping`, and `pairing` as exact CNOT/single-qubit decompositions of their
   unitary formulas. `Circuit` builder methods apply them, and the OpenQASM

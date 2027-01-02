@@ -74,6 +74,11 @@ path = "benches/cuda_batch.rs"
 harness = false
 required-features = ["cuda"]
 
+[[example]]
+name = "bench_quantum_ai_gpu"
+path = "examples/bench_quantum_ai_gpu.rs"
+required-features = ["gpu"]
+
 [[bench]]
 name = "core"
 path = "benches/core.rs"

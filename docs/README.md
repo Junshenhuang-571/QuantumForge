@@ -32,6 +32,9 @@ Start here. Everything is either rendered from the source (rustdoc, on
 | reproduce a QML comparison against classical baselines | [QML benchmark](qml-benchmark.md) and the [advanced design note](research/qml-advanced-design.md) |
 | review candidate trainable quantum-AI designs | [Trainable quantum-AI frameworks](research/trainable-quantum-ai-frameworks.md) |
 | inspect the PFIC quantum-AI benchmark and negative speed result | [PFIC benchmark](quantum-ai-benchmark.md) |
+| inspect the STTBM tensor-train benchmark and negative speed result | [STTBM benchmark](sttbm-benchmark.md) |
+| inspect the MFEL measurement-feedback benchmark and negative speed result | [MFEL benchmark](mfel-benchmark.md) |
+| compare GPU and faster CPU paths for the three frameworks | [Quantum-AI frameworks on GPU](quantum-ai-gpu.md) |
 | read the primary-source research behind PDE and chemistry feasibility | [Research notes](research/) |
 | cut a release | [Release checklist](releasing.md) |
 
@@ -59,8 +62,10 @@ Start here. Everything is either rendered from the source (rustdoc, on
 - [State-preparation isometry](wiki/State-Preparation.md) — the `Prepare` node, its multiplexed Ry/Rz lowering, the measured CNOT cost, and the global-phase caveat
 - [MPS reservoir design](research/mps-reservoir-design.md) — wider registers without expanding the full state vector
 - [QML benchmark](qml-benchmark.md) — measured exact/sampled kernel and reservoir results against classical baselines
-- [Trainable quantum-AI frameworks](research/trainable-quantum-ai-frameworks.md) — four candidate designs, their training rules, and the benchmark contract; PFIC is implemented, the other three are designs
+- [Trainable quantum-AI frameworks](research/trainable-quantum-ai-frameworks.md) — four candidate designs, their training rules, and the benchmark contract; PFIC, MFEL, and STTBM are implemented, SSAM is a design
 - [PFIC benchmark](quantum-ai-benchmark.md) — measured held-out accuracy, parameter count, and wall time against classical baselines; the classical parity baseline wins on speed
+- [STTBM benchmark](sttbm-benchmark.md) — measured held-out log-likelihood, parameter count, and wall time against classical density baselines; the classical bigram baseline wins on speed and likelihood
+- [MFEL benchmark](mfel-benchmark.md) — measured held-out RMSE, parameter count, and wall time against a classical echo-state network; the classical ESN wins on speed and RMSE
 - [Three-month roadmap](roadmap.md) — the scoped focus for funding and contributor onboarding
 - [Good first issues](good-first-issues.md) — six ready-to-open tasks for outside contributors
 - [QC-Devs integration proposal](qcdevs-integration-proposal.md) — the named ecosystem integration we want
