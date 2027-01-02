@@ -1112,7 +1112,6 @@ impl StateVector {
         }
         let (m00, m01, m10, m11) = gate.matrix();
         let mask = 1usize << qubit;
-        let n = self.amplitudes.len();
         let step = mask << 1;
         // Apply in place on disjoint amplitude pairs. This avoids copying the
         // full state before every gate.
@@ -1126,7 +1125,7 @@ impl StateVector {
         };
         #[cfg(feature = "rayon")]
         {
-            if n >= 8192 {
+            if self.amplitudes.len() >= 8192 {
                 use rayon::prelude::*;
                 self.amplitudes.par_chunks_mut(step).for_each(apply_block);
             } else {
