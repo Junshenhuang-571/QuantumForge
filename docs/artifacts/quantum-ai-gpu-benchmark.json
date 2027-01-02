@@ -1,5 +1,5 @@
 {
-  "caveat": "CPU and GPU both simulate on classical hardware. GPU results are not quantum-hardware speedups. STTBM fit_gpu runs the sweep local updates on the GPU and keeps the small solve and SVD on the host. Wall time includes training and held-out scoring, median of 5 runs.",
+  "caveat": "CPU and GPU both simulate on classical hardware. GPU results are not quantum-hardware speedups. STTBM fit_gpu keeps cores and targets resident on the GPU, forms the local normal matrix inside the row kernel, and keeps the small solve and SVD on the host. Wall time includes training and held-out scoring, median of 5 runs.",
   "config": {
     "mfel": {
       "layers": 2,
@@ -34,7 +34,7 @@
       "held_out_score": 0.01653107110873021,
       "parameter_count": 21,
       "path": "cpu",
-      "wall_time_ms": 6.0915
+      "wall_time_ms": 6.3093
     },
     {
       "framework": "MFEL",
@@ -42,7 +42,7 @@
       "held_out_score": 0.01653107110873021,
       "parameter_count": 21,
       "path": "gpu",
-      "wall_time_ms": 65.85499999999999
+      "wall_time_ms": 65.8068
     },
     {
       "framework": "PFIC",
@@ -50,7 +50,7 @@
       "held_out_score": 1.0,
       "parameter_count": 16,
       "path": "cpu",
-      "wall_time_ms": 0.1812
+      "wall_time_ms": 0.1862
     },
     {
       "framework": "PFIC",
@@ -58,7 +58,7 @@
       "held_out_score": 1.0,
       "parameter_count": 16,
       "path": "gpu",
-      "wall_time_ms": 0.4057
+      "wall_time_ms": 0.5791000000000001
     },
     {
       "framework": "STTBM",
@@ -66,87 +66,87 @@
       "held_out_score": 2.8200663654140707,
       "parameter_count": 112,
       "path": "cpu",
-      "wall_time_ms": 1.0501
+      "wall_time_ms": 1.0439
     },
     {
       "framework": "STTBM",
       "held_out_metric": "negative_log_likelihood_nats",
-      "held_out_score": 2.8200663654140707,
+      "held_out_score": 2.820066365414071,
       "parameter_count": 112,
       "path": "gpu",
-      "wall_time_ms": 25.0182
+      "wall_time_ms": 26.5827
     }
   ],
   "scaling": [
     {
       "config": "10 qubits, 512 train rows, 512 held-out rows, 16 masks",
-      "cpu_ms": 57.51,
+      "cpu_ms": 59.395700000000005,
       "cpu_score": 1.0,
       "framework": "PFIC",
-      "gpu_ms": 17.0953,
+      "gpu_ms": 17.0034,
       "gpu_score": 1.0,
       "timed": "fit+scoring"
     },
     {
       "config": "8 sites, bond 2, 2 sweeps, 512 train + 512 held-out samples",
-      "cpu_ms": 0.3539,
+      "cpu_ms": 0.3507,
       "cpu_score": 2.916081036369383,
       "framework": "STTBM",
-      "gpu_ms": 8.201500000000001,
-      "gpu_score": 2.9160810363693836,
+      "gpu_ms": 9.2172,
+      "gpu_score": 2.916081036369384,
       "timed": "fit+scoring"
     },
     {
       "config": "12 sites, bond 2, 2 sweeps, 512 train + 512 held-out samples",
-      "cpu_ms": 5.6623,
+      "cpu_ms": 6.0219000000000005,
       "cpu_score": 4.734155817933406,
       "framework": "STTBM",
-      "gpu_ms": 17.0763,
-      "gpu_score": 4.734155817933404,
+      "gpu_ms": 14.7451,
+      "gpu_score": 4.734155817933406,
       "timed": "fit+scoring"
     },
     {
       "config": "14 sites, bond 2, 2 sweeps, 512 train + 512 held-out samples",
-      "cpu_ms": 26.6809,
+      "cpu_ms": 28.3562,
       "cpu_score": 8.06768241969584,
       "framework": "STTBM",
-      "gpu_ms": 35.3834,
+      "gpu_ms": 28.6224,
       "gpu_score": 8.067682419695828,
       "timed": "fit+scoring"
     },
     {
       "config": "16 sites, bond 2, 2 sweeps, 512 train + 512 held-out samples",
-      "cpu_ms": 126.887,
+      "cpu_ms": 131.7147,
       "cpu_score": 9.615786202224985,
       "framework": "STTBM",
-      "gpu_ms": 142.7505,
-      "gpu_score": 9.615786202224891,
+      "gpu_ms": 77.8216,
+      "gpu_score": 9.615786202224887,
       "timed": "fit+scoring"
     },
     {
       "config": "18 sites, bond 2, 2 sweeps, 512 train + 512 held-out samples",
-      "cpu_ms": 705.1927000000001,
+      "cpu_ms": 748.0234999999999,
       "cpu_score": 11.658555679977395,
       "framework": "STTBM",
-      "gpu_ms": 943.3832,
-      "gpu_score": 11.658555679978235,
+      "gpu_ms": 284.05760000000004,
+      "gpu_score": 11.658555679978218,
       "timed": "fit+scoring"
     },
     {
       "config": "20 sites, bond 2, 2 sweeps, 512 train + 512 held-out samples",
-      "cpu_ms": 4374.8223,
+      "cpu_ms": 4563.3533,
       "cpu_score": 13.297983893783254,
       "framework": "STTBM",
-      "gpu_ms": 4895.0998,
-      "gpu_score": 13.297983893785903,
+      "gpu_ms": 1244.9602,
+      "gpu_score": 13.297983893785783,
       "timed": "fit+scoring"
     },
     {
       "config": "8 qubits, 64 shots, 200 train + 100 held-out steps, 73 parameters",
-      "cpu_ms": 326.8904,
+      "cpu_ms": 312.7118,
       "cpu_score": 0.015468279847499253,
       "framework": "MFEL",
-      "gpu_ms": 67.3802,
+      "gpu_ms": 68.6573,
       "gpu_score": 0.015468279847499253,
       "timed": "train+predict"
     }

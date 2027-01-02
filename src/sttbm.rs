@@ -398,6 +398,16 @@ impl TensorTrainBornMachine {
         self.cores.iter().map(|core| core.len() * 2).sum()
     }
 
+    /// Site cores of the MPS. Core `i` has shape `[bonds[i], 2, bonds[i + 1]]`.
+    pub fn cores(&self) -> &[Vec<C>] {
+        &self.cores
+    }
+
+    /// Bond dimensions at every boundary: `bonds[0] = bonds[n] = 1`.
+    pub fn bonds(&self) -> &[usize] {
+        &self.bonds
+    }
+
     fn local_update(
         &mut self,
         site: usize,
@@ -739,17 +749,79 @@ impl TensorTrainBornMachine {
     pub fn fit_gpu(samples: &[Vec<u8>], config: &SttbmConfig) -> Result<Self, SttbmError> {
         let (mut model, targets) = Self::prepare_training(samples, config)?;
         let n_sites = model.n_sites;
-        for _ in 0..config.sweeps {
-            for site in 0..(n_sites - 1) {
-                model.local_update_gpu(site, &targets, config.regularization)?;
+        match crate::gpu_ai::GpuSttbmTrainer::new(
+            &model.cores,
+            &model.bonds,
+            n_sites,
+            config.bond_dim,
+            &targets,
+        ) {
+            Ok(mut trainer) => {
+                for _ in 0..config.sweeps {
+                    for site in 0..(n_sites - 1) {
+                        model.local_update_gpu_resident(
+                            site,
+                            &mut trainer,
+                            config.regularization,
+                        )?;
+                    }
+                    model.normalize()?;
+                    trainer
+                        .set_cores(&model.cores, &model.bonds)
+                        .map_err(|error| SttbmError::LinearAlgebra(error.to_string()))?;
+                    for site in (0..(n_sites - 1)).rev() {
+                        model.local_update_gpu_resident(
+                            site,
+                            &mut trainer,
+                            config.regularization,
+                        )?;
+                    }
+                    model.normalize()?;
+                    trainer
+                        .set_cores(&model.cores, &model.bonds)
+                        .map_err(|error| SttbmError::LinearAlgebra(error.to_string()))?;
+                }
+                Ok(model)
             }
-            model.normalize()?;
-            for site in (0..(n_sites - 1)).rev() {
-                model.local_update_gpu(site, &targets, config.regularization)?;
+            Err(crate::gpu_ai::GpuAiError::InvalidInput(_)) => {
+                for _ in 0..config.sweeps {
+                    for site in 0..(n_sites - 1) {
+                        model.local_update_gpu(site, &targets, config.regularization)?;
+                    }
+                    model.normalize()?;
+                    for site in (0..(n_sites - 1)).rev() {
+                        model.local_update_gpu(site, &targets, config.regularization)?;
+                    }
+                    model.normalize()?;
+                }
+                Ok(model)
             }
-            model.normalize()?;
+            Err(error) => Err(SttbmError::LinearAlgebra(error.to_string())),
         }
-        Ok(model)
+    }
+
+    fn local_update_gpu_resident(
+        &mut self,
+        site: usize,
+        trainer: &mut crate::gpu_ai::GpuSttbmTrainer,
+        regularization: f64,
+    ) -> Result<(), SttbmError> {
+        let (mut normal, rhs) = trainer
+            .local_system(site)
+            .map_err(|error| SttbmError::LinearAlgebra(error.to_string()))?;
+        let dimension = self.bonds[site] * 4 * self.bonds[site + 2];
+        for diagonal in 0..dimension {
+            normal[diagonal * dimension + diagonal] += C::new(regularization, 0.0);
+        }
+        let theta = solve_complex(&normal, &rhs, dimension)?;
+        self.split_theta(site, &theta)?;
+        let map = |error: crate::gpu_ai::GpuAiError| SttbmError::LinearAlgebra(error.to_string());
+        trainer.set_bonds(&self.bonds).map_err(map)?;
+        trainer.set_core(site, &self.cores[site]).map_err(map)?;
+        trainer
+            .set_core(site + 1, &self.cores[site + 1])
+            .map_err(map)?;
+        Ok(())
     }
 
     fn local_update_gpu(

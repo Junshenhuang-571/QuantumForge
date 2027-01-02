@@ -524,7 +524,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let artifact = json!({
         "schema_version": 1,
         "crate_version": env!("CARGO_PKG_VERSION"),
-        "caveat": "CPU and GPU both simulate on classical hardware. GPU results are not quantum-hardware speedups. STTBM fit_gpu runs the sweep local updates on the GPU and keeps the small solve and SVD on the host. Wall time includes training and held-out scoring, median of 5 runs.",
+        "caveat": "CPU and GPU both simulate on classical hardware. GPU results are not quantum-hardware speedups. STTBM fit_gpu keeps cores and targets resident on the GPU, forms the local normal matrix inside the row kernel, and keeps the small solve and SVD on the host. Wall time includes training and held-out scoring, median of 5 runs.",
         "config": {
             "seed": SEED,
             "repeats": REPEATS,

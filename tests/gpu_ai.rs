@@ -7,7 +7,7 @@
 
 use quantumforge::StateVector;
 use quantumforge::gpu_ai::{
-    GpuMfelStates, pfic_parity_features, sttbm_distribution, sttbm_local_system,
+    GpuMfelStates, GpuSttbmTrainer, pfic_parity_features, sttbm_distribution, sttbm_local_system,
 };
 use quantumforge::mfel::{MeasurementFeedbackEchoLearner, MfelConfig};
 use quantumforge::pfic::{ParityFourierClassifier, parity_fourier_features};
@@ -131,6 +131,56 @@ fn sttbm_local_system_rejects_bad_shapes() {
     assert!(sttbm_local_system(&cores, &bonds, 3, 2, &[0.0; 8]).is_err());
     assert!(sttbm_local_system(&cores, &bonds, 3, 0, &[0.0; 4]).is_err());
     assert!(sttbm_local_system(&cores, &bonds[..3], 3, 0, &[0.0; 8]).is_err());
+}
+
+#[test]
+fn sttbm_resident_trainer_matches_local_system() {
+    let train = vec![
+        vec![0u8, 0, 0, 0],
+        vec![0, 0, 1, 1],
+        vec![1, 1, 1, 1],
+        vec![1, 0, 1, 0],
+    ];
+    let config = SttbmConfig {
+        bond_dim: 2,
+        sweeps: 2,
+        ..SttbmConfig::default()
+    };
+    let model = TensorTrainBornMachine::fit(&train, &config).unwrap();
+    let targets: Vec<f64> = (0..16).map(|index| 0.125 + 0.01 * index as f64).collect();
+    let mut trainer = GpuSttbmTrainer::new(
+        &model.cores(),
+        &model.bonds(),
+        model.n_sites(),
+        config.bond_dim,
+        &targets,
+    )
+    .unwrap();
+    assert_eq!(trainer.states(), 16);
+    for site in [0usize, 2] {
+        let (normal, rhs) = trainer.local_system(site).unwrap();
+        let (cpu_normal, cpu_rhs) = sttbm_local_system(
+            &model.cores(),
+            &model.bonds(),
+            model.n_sites(),
+            site,
+            &targets,
+        )
+        .unwrap();
+        assert_eq!(normal.len(), cpu_normal.len());
+        for (gpu_value, cpu_value) in normal.iter().zip(&cpu_normal) {
+            assert!(
+                (gpu_value - cpu_value).norm() < 1e-9,
+                "resident normal {gpu_value} != two-kernel {cpu_value}"
+            );
+        }
+        for (gpu_value, cpu_value) in rhs.iter().zip(&cpu_rhs) {
+            assert!(
+                (gpu_value - cpu_value).norm() < 1e-9,
+                "resident rhs {gpu_value} != two-kernel {cpu_value}"
+            );
+        }
+    }
 }
 
 #[test]

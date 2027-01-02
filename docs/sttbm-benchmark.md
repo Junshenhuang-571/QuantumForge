@@ -63,8 +63,11 @@ larger than the 15-parameter Markov model needs. Sweep-local environment tables
 and a prefix amplitude table made the first STTBM prototype about 10 times
 faster (11.06 ms to 1.10 ms) with the same held-out NLL. The GPU path in
 [`docs/quantum-ai-gpu.md`](quantum-ai-gpu.md) has both scoring and a full
-`fit_gpu` sweep trainer, but the CPU path still wins on wall time at every
-measured size from 8 to 20 sites with the same held-out NLL.
+`fit_gpu` sweep trainer. With cores and targets kept resident on the device and
+the local normal matrix formed inside the row kernel, `fit_gpu` beats the CPU
+on full fit plus scoring from 16 sites up (about 1.7x to 3.7x faster at 16 to
+20 sites) with the same held-out NLL. The CPU path still wins at 8 and 12 sites,
+and both paths are about equal at 14 sites.
 
 The MLP energy model gets the best held-out NLL in this run, at the cost of
 more wall time than STTBM. The RBM is worse than STTBM and slower here because

@@ -170,10 +170,13 @@ benchmarks the CPU paths became about 10x to 136x faster with the same held-out
 scores. At larger sizes the GPU beats the optimized CPU: PFIC at 10 qubits over
 512 rows and MFEL at 8 qubits and 64 shots. At the small benchmark sizes the
 GPU is slower because launch and transfer overhead exceeds the tiny state work.
-STTBM training is a negative result: the GPU sweep trainer (`fit_gpu`) computes
-the local normal equations on device, but the CPU path still wins on full fit
-plus scoring at every tested size from 8 to 20 sites, with the same held-out
-NLL.
+For STTBM training the first GPU sweep trainer lost to the CPU at every size
+from 8 to 20 sites. Keeping the cores and targets resident on the device and
+forming each local normal matrix inside the row kernel removed the large
+intermediate row buffer, and `fit_gpu` now beats the CPU on full fit plus
+scoring from 16 sites up (about 1.7x to 3.7x faster at 16 to 20 sites) with the
+same held-out NLL. The CPU still wins at 8 and 12 sites, and the paths are
+about equal at 14 sites.
 
 The limits did not change with the GPU: state cost still grows as `2^n` (or
 `shots * 2^n` for MFEL), the kernels have size caps (PFIC 11 qubits, MFEL 10

@@ -16,9 +16,11 @@
   transfer-matrix normalization, and per-sweep environment tables. The small
   benchmarks became about 10x to 136x faster with unchanged scores; the GPU is
   slower at those small sizes and faster at 10-qubit PFIC and 8-qubit/64-shot
-  MFEL. STTBM training is a negative result: the GPU sweep trainer matches the
-  CPU scores, but the CPU fit plus scoring is faster at every tested size from
-  8 to 20 sites.
+  MFEL. The STTBM sweep trainer (`GpuSttbmTrainer`) keeps cores and targets
+  resident on the device and forms the local normal matrix inside the row
+  kernel, so `fit_gpu` now beats the CPU on full fit plus scoring from 16 sites
+  up (about 1.7x to 3.7x at 16 to 20 sites, same held-out NLL) and still loses
+  at 8 and 12 sites.
 - **MFEL quantum-AI prototype and benchmark.** `mfel` implements the
   Measurement-Feedback Echo Learner: a fixed qubit register with per-step
   measurement feedback through trainable feedback gains, averaged shot

@@ -37,10 +37,15 @@ cargo test --features gpu --test gpu_ai
   `TensorTrainBornMachine::fit_gpu`, `distribution_gpu`,
   `mean_negative_log_likelihood_gpu`): one GPU thread per input state contracts
   the MPS to an amplitude; the host normalizes the squared amplitudes. For
-  training, `fit_gpu` runs each sweep local update on the GPU: one thread per
-  state builds the left and right environments and the two-site row vector, and
-  a reduction kernel forms the local normal matrix and right-hand side. The
-  ridge solve and SVD split stay on the host because the local system is small.
+  training, `fit_gpu` keeps the cores and targets resident on the device in
+  `GpuSttbmTrainer` for the whole fit. Each sweep local update runs one row
+  kernel: one thread per state builds the left and right environments and the
+  two-site row, keeps the block's rows in shared memory, and forms the block's
+  local normal matrix and right-hand side there. A small second kernel sums the
+  block partials. The full per-state row buffer is never written to device
+  memory. The host only updates the two changed cores and the bond array after
+  each SVD split and reads back the small local system. The ridge solve and SVD
+  split stay on the host because the local system is small.
 - **MFEL** (`gpu_ai::GpuMfelStates`, `MeasurementFeedbackEchoLearner::gpu_engine`,
   `step_gpu`, `train_gpu`, `predict_series_gpu`): shot states stay on the device
   across time steps. One kernel launch runs a full step, one thread block per
@@ -91,12 +96,12 @@ time is the median of 5 runs and includes training and held-out scoring.
 
 | Framework | Path | Parameters | Held-out score | Wall time (ms) |
 | --- | --- | ---: | ---: | ---: |
-| MFEL | CPU | 21 | RMSE 0.0165 | 6.0915 |
-| MFEL | GPU | 21 | RMSE 0.0165 | 65.8550 |
-| PFIC | CPU | 16 | accuracy 1.0000 | 0.1812 |
-| PFIC | GPU | 16 | accuracy 1.0000 | 0.4057 |
-| STTBM | CPU | 112 | NLL 2.8201 | 1.0501 |
-| STTBM | GPU | 112 | NLL 2.8201 | 25.0182 |
+| MFEL | CPU | 21 | RMSE 0.0165 | 6.3093 |
+| MFEL | GPU | 21 | RMSE 0.0165 | 65.8068 |
+| PFIC | CPU | 16 | accuracy 1.0000 | 0.1862 |
+| PFIC | GPU | 16 | accuracy 1.0000 | 0.5791 |
+| STTBM | CPU | 112 | NLL 2.8201 | 1.0439 |
+| STTBM | GPU | 112 | NLL 2.8201 | 26.5827 |
 
 At these sizes the GPU is **slower** than the optimized CPU path. The workloads
 are too small to fill the device, and one kernel launch plus transfers costs
@@ -106,31 +111,31 @@ The scaling rows show where the GPU starts to win:
 
 | Framework | Larger workload | CPU (ms) | GPU (ms) | Result |
 | --- | --- | ---: | ---: | ---: |
-| PFIC | 10 qubits, 512 train + 512 test rows, fit+score | 57.5100 | 17.0953 | GPU ~3.4x faster, both 1.0000 accuracy |
-| MFEL | 8 qubits, 64 shots, 200 train + 100 test steps | 326.8904 | 67.3802 | GPU ~4.9x faster, both RMSE 0.0155 |
+| PFIC | 10 qubits, 512 train + 512 test rows, fit+score | 59.3957 | 17.0034 | GPU ~3.5x faster, both 1.0000 accuracy |
+| MFEL | 8 qubits, 64 shots, 200 train + 100 test steps | 312.7118 | 68.6573 | GPU ~4.6x faster, both RMSE 0.0155 |
 
-STTBM training does not yet beat the CPU. The table below times the full fit
-plus held-out scoring for the same ring task, bond dimension 2, 2 sweeps, 512
-training samples, and 512 held-out samples. This is a **negative result**: the
-CPU path wins at every tested size, and both paths reach the same held-out NLL.
+STTBM training now beats the CPU at larger sizes. The table below times the
+full fit plus held-out scoring for the same ring task, bond dimension 2, 2
+sweeps, 512 training samples, and 512 held-out samples. Both paths reach the
+same held-out NLL at every size.
 
 | Sites | CPU fit+score (ms) | GPU fit+score (ms) | Held-out NLL (both) | Result |
 | ---: | ---: | ---: | ---: | --- |
-| 8 | 0.3539 | 8.2015 | 2.9161 | CPU ~23x faster |
-| 12 | 5.6623 | 17.0763 | 4.7342 | CPU ~3x faster |
-| 14 | 26.6809 | 35.3834 | 8.0677 | CPU ~1.3x faster |
-| 16 | 126.8870 | 142.7505 | 9.6158 | CPU ~1.1x faster |
-| 18 | 705.1927 | 943.3832 | 11.6586 | CPU ~1.3x faster |
-| 20 | 4374.8223 | 4895.0998 | 13.2980 | CPU ~1.1x faster |
+| 8 | 0.3507 | 9.2172 | 2.9161 | CPU ~26x faster |
+| 12 | 6.0219 | 14.7451 | 4.7342 | CPU ~2.4x faster |
+| 14 | 28.3562 | 28.6224 | 8.0677 | about equal |
+| 16 | 131.7147 | 77.8216 | 9.6158 | GPU ~1.7x faster |
+| 18 | 748.0235 | 284.0576 | 11.6586 | GPU ~2.6x faster |
+| 20 | 4563.3533 | 1244.9602 | 13.2980 | GPU ~3.7x faster |
 
-The GPU is slowest relative to the CPU at small sizes because each local update
-needs two kernel launches and a host round trip for the small solve and SVD,
-and 2 sweeps over 8 sites is only 28 updates. At larger sizes the GPU gains,
-but the row buffer, the reduction kernel reads, and the per-site host
-synchronization still cost about as much as the optimized CPU sweep path. A
-next step would keep the cores and targets resident on the device and reduce
-the normal matrix inside the row kernel to remove the large intermediate row
-buffer.
+The crossover is between 14 and 16 sites. At small sizes each local update
+still needs kernel launches and a host round trip for the small solve and SVD,
+and 2 sweeps over 8 sites is only 28 updates. Keeping the cores and targets
+resident on the device and forming the normal matrix inside the row kernel
+removed the large intermediate row buffer and its redundant reads. That made
+the GPU faster from 16 sites up. Both paths still scale exponentially with the
+number of sites, and the classical bigram baseline is much faster at the small
+benchmark size.
 
 ## Limits
 
@@ -139,14 +144,16 @@ buffer.
 2. **Launch and transfer overhead.** A CUDA launch costs on the order of
    10 microseconds. PFIC needs one launch per fit/predict batch, STTBM one per
    distribution, and MFEL one per time step. STTBM training needs two launches
-   per local update plus a host round trip, so small states lose to the CPU.
+   per local update (the row kernel and a small block-partial sum) plus a host
+   round trip, so small states lose to the CPU.
 3. **Size caps in the GPU kernels.** PFIC uses shared memory and supports up
    to 11 qubits (`2^11 * 16 = 32 KiB` per block). MFEL stores each shot state in
    shared memory and supports up to 10 qubits. STTBM keeps per-thread
    environment vectors and supports bond dimensions up to 32 and up to 22
-   sites. The STTBM training kernel also caps the two-site tensor dimension at
-   256 and the intermediate row buffer at 512 MiB. Larger inputs must use the
-   CPU path.
+   sites. The STTBM training kernels cap the two-site tensor dimension at 256
+  for the row-buffer path and 48 for the resident shared-memory path (bond
+  dimension up to 3), and cap intermediate device buffers at 512 MiB. Larger
+  inputs must use the CPU path.
 4. **What stays on the host.** PFIC's linear solve, MFEL's readout RLS and
    feedback-gain updates, and STTBM's small ridge solve and SVD split stay on
    the CPU. Only the state, sweep-equation, and shot parts run on the GPU.
@@ -171,11 +178,11 @@ buffer.
   batch, so more rows and wider inputs amortize the single launch. Its masks can
   stay sparse, which lowers parameter count without changing the circuit.
 - **STTBM:** the natural GPU win is scoring and sampling at many sites with a
-  small bond dimension, where one thread per state does equal work. The GPU
-  sweep trainer computes the local normal equations on device but still loses
-  to the CPU on full fit plus scoring at 8 to 20 sites. To win, keep cores and
-  targets resident on the device and reduce each local normal matrix inside the
-  row kernel instead of writing and re-reading the full row buffer.
+  small bond dimension, where one thread per state does equal work. The resident
+  GPU sweep trainer wins on full fit plus scoring from 16 sites up at bond
+  dimension 2. Larger bond dimensions use the row-buffer path or the CPU path.
+  Keeping the local solve and SVD split on device is the next gain for medium
+  sizes.
 - **MFEL:** the GPU wins when shots and steps are large, because one launch runs
   every shot in parallel and states stay resident across steps. The next gains
   are to keep feedback gains and readout updates on device and to batch several
